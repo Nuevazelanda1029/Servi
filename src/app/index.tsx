@@ -1,98 +1,1018 @@
-import * as Device from 'expo-device';
-import { Platform, StyleSheet } from 'react-native';
+import { useEffect, useState } from 'react';
+import { ActivityIndicator, Alert, BackHandler, Image, Keyboard, Linking, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, useColorScheme, View } from 'react-native';
+import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
+import { StatusBar } from 'expo-status-bar';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import * as Location from 'expo-location';
+import * as ImagePicker from 'expo-image-picker';
+import MapView, { Marker } from 'react-native-maps';
+import type { Session } from '@supabase/supabase-js';
+import { supabase } from '../../supabase';
+import MiNegocio from '../../MiNegocio';
+import PanelAdmin from '../../PanelAdmin';
+import Registro from '../../Registro';
+import Recuperar from '../../Recuperar';
+import SelectorUbicacion, { Punto } from '../../SelectorUbicacion';
 
-import { AnimatedIcon } from '@/components/animated-icon';
-import { HintRow } from '@/components/hint-row';
-import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
-import { WebBadge } from '@/components/web-badge';
-import { BottomTabInset, MaxContentWidth, Spacing } from '@/constants/theme';
+const grupos = [
+  { nombre: 'Salud', color: '#0e7490', items: 'stethoscope Médicos|tooth-outline Dentistas|baby-face-outline Pediatras|human-pregnant Ginecólogos|heart-pulse Cardiólogos|face-man-outline Dermatólogos|bone Traumatólogos|brain Psicólogos|food-apple Nutriólogos|arm-flex Fisioterapeutas|eye-outline Oftalmólogos|glasses Ópticas|flask-outline Laboratorios|needle Enfermería|pill Farmacias|paw Veterinarios' },
+  { nombre: 'Belleza y bienestar', color: '#be185d', items: 'content-cut Barberías|hair-dryer Salones de belleza|hand-back-right-outline Uñas|spa-outline Estéticas|lipstick Maquillaje|eye Pestañas y cejas|spa Spa y masajes|draw Tatuajes|dumbbell Gimnasios|run Entrenadores|yoga Yoga' },
+  { nombre: 'Hogar y reparación', color: '#b45309', items: 'water-pump Plomeros|flash Electricistas|hand-saw Carpinteros|format-paint Pintores|wall Albañiles|anvil Herreros|key-variant Cerrajeros|air-conditioner Aire acondicionado|window-closed-variant Vidrieros|sofa Tapiceros|umbrella Impermeabilización|flower Jardinería|bug Fumigación|broom Limpieza|washing-machine Lavandería|truck Mudanzas|pool Albercas|solar-power Paneles solares' },
+  { nombre: 'Autos y motos', color: '#475569', items: 'wrench Mecánicos|tire Talacheros|car Hojalatería y pintura|car-battery Autoeléctricos|car-wash Lavado de autos|tow-truck Grúas|motorbike Talleres de motos|bicycle Talleres de bicicletas' },
+  { nombre: 'Tecnología', color: '#4338ca', items: 'cellphone Reparación de celulares|laptop Computadoras|television Electrodomésticos|cctv Cámaras de seguridad|wifi Internet y redes' },
+  { nombre: 'Eventos y creativos', color: '#7e22ce', items: 'camera Fotógrafos|video Video|music Música y DJ|silverware-fork-knife Banquetes|cake-variant Repostería|table-chair Renta de mobiliario|balloon Decoración|party-popper Animadores|flower-tulip Florerías|printer Imprentas|palette Diseño gráfico' },
+  { nombre: 'Profesionales y más', color: '#0369a1', items: 'scale-balance Abogados|calculator Contadores|file-document-outline Gestores|ruler-square Arquitectos|account-hard-hat Ingenieros|home-city Inmobiliarias|book-open-variant Clases particulares|translate Idiomas|baby-bottle-outline Niñeras|human-cane Cuidado de adultos|tshirt-crew Costureras|shoe-formal Zapateros|dog Estética de mascotas' },
+];
 
-function getDevMenuHint() {
-  if (Platform.OS === 'web') {
-    return <ThemedText type="small">use browser devtools</ThemedText>;
+// Colores para modo claro y modo oscuro
+const temas = {
+  claro: { fondo: '#f8fafc', tarjeta: '#ffffff', borde: '#e2e8f0', texto: '#0f172a', suave: '#475569', verde: '#1d4ed8', aviso: '#fef3c7', avisoTexto: '#713f12', rojo: '#b91c1c' },
+  oscuro: { fondo: '#0b1120', tarjeta: '#1e293b', borde: '#334155', texto: '#ffffff', suave: '#cbd5e1', verde: '#60a5fa', aviso: '#422006', avisoTexto: '#fef3c7', rojo: '#fca5a5' },
+};
+
+const ANTICIPO = 100;
+const dias = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
+const meses = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+const fechaCorta = (d: Date) => `${dias[d.getDay()]} ${d.getDate()} ${meses[d.getMonth()]}`;
+const faltanHoras = (d: Date) => (d.getTime() - Date.now()) / 3600000;
+const duracionTexto = (min: number) => {
+  if (min < 60) return `${min} min`;
+  const h = Math.floor(min / 60), m = min % 60;
+  return m ? `${h} h ${m} min` : `${h} h`;
+};
+const horaTexto = (d: Date) => `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`;
+
+const limpiar = (t: string) => t.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+const separar = (x: string) => {
+  const i = x.indexOf(' ');
+  return { icono: x.slice(0, i), nombre: x.slice(i + 1) };
+};
+
+// Promedio de estrellas de un negocio
+function promedio(r: { estrellas: number }[]) {
+  if (!r.length) return 'Nuevo';
+  const media = r.reduce((suma, x) => suma + x.estrellas, 0) / r.length;
+  return `Calificación ${media.toFixed(1)} de 5 (${r.length})`;
+}
+
+// Icono y color según la categoría del negocio
+function aspecto(categoria: string) {
+  for (const g of grupos) {
+    const encontrado = g.items.split('|').map(separar).find(x => x.nombre === categoria);
+    if (encontrado) return { icono: encontrado.icono, color: g.color };
   }
-  if (Device.isDevice) {
+  return { icono: 'tools', color: '#475569' };
+}
+
+type Negocio = {
+  id: number;
+  nombre: string;
+  categoria: string;
+  direccion: string | null;
+  foto: string | null;
+  horas: number[];
+  descansos: number[];
+  fotos_negocio: { id: number; url: string }[];
+  lat: number | null;
+  lng: number | null;
+  resenas: { estrellas: number }[];
+  servicios: { id: number; nombre: string; precio: number; duracion_min: number }[];
+};
+type Cita = {
+  id: number;
+  fecha: string;
+  estado: string;
+  anticipo: number;
+  reembolso: number | null;
+  negocios: { nombre: string } | null;
+  resenas: { estrellas: number } | null;
+  servicios: { nombre: string } | null;
+};
+
+export default function Inicio() {
+  const oscuro = useColorScheme() === 'dark';
+  const c = oscuro ? temas.oscuro : temas.claro;
+  const s = crearEstilos(c);
+
+  const [pantalla, setPantalla] = useState<'inicio' | 'perfil' | 'citas' | 'negocio' | 'cuenta'>('inicio');
+  const [sesion, setSesion] = useState<Session | null>(null);
+  const [negocios, setNegocios] = useState<Negocio[]>([]);
+  const [citas, setCitas] = useState<Cita[]>([]);
+  const [cargando, setCargando] = useState(true);
+  const [fallo, setFallo] = useState('');
+  const [ocupado, setOcupado] = useState(false);
+
+  const [ciudad, setCiudad] = useState('Detectando…');
+  const [punto, setPunto] = useState<Punto | null>(null);
+  const [eligiendo, setEligiendo] = useState(false);
+  const [texto, setTexto] = useState('');
+  const [menu, setMenu] = useState(false);
+  const [filtro, setFiltro] = useState('');
+
+  const [negocio, setNegocio] = useState<Negocio | null>(null);
+  const [servicio, setServicio] = useState(0);
+  const [dia, setDia] = useState(0);
+  const [hora, setHora] = useState<number | null>(null);
+  const [acepto, setAcepto] = useState(false);
+  // Cada horario ocupado es [inicio, fin] en milisegundos
+  const [ocupadas, setOcupadas] = useState<[number, number][]>([]);
+
+  async function cargarOcupadas(id: number) {
+    const { data, error } = await supabase.rpc('horarios_ocupados', { p_negocio: id });
+    if (!error) {
+      setOcupadas((data as { inicio: string; fin: string }[]).map(x => [new Date(x.inicio).getTime(), new Date(x.fin).getTime()]));
+    }
+  }
+
+  const [correo, setCorreo] = useState('');
+  const [clave, setClave] = useState('');
+  const [volverA, setVolverA] = useState<'inicio' | 'perfil' | 'negocio'>('inicio');
+
+  const [miNombre, setMiNombre] = useState('');
+  const [miTelefono, setMiTelefono] = useState('');
+  const [claveActual, setClaveActual] = useState('');
+  const [claveNueva, setClaveNueva] = useState('');
+
+  const usuario = sesion?.user.id;
+  const datosCompletos = !!sesion?.user.user_metadata?.nombre && !!sesion?.user.user_metadata?.telefono;
+
+  const [tieneNegocio, setTieneNegocio] = useState(false);
+  const [recuperando, setRecuperando] = useState(false);
+  // Bienvenida solo la primera vez que se abre la app
+  const [bienvenida, setBienvenida] = useState(() => !localStorage.getItem('servi_bienvenida'));
+
+  function cerrarBienvenida(destino: 'inicio' | 'cuenta') {
+    localStorage.setItem('servi_bienvenida', '1');
+    setPantalla(destino);
+    setBienvenida(false);
+  }
+
+  // Quien eligió "Tengo un negocio" pasa a registrarlo al iniciar sesión
+  useEffect(() => {
+    if (usuario && !recuperando && localStorage.getItem('servi_tipo') === 'negocio') {
+      localStorage.removeItem('servi_tipo');
+      setPantalla('negocio');
+    }
+  }, [usuario]);
+
+  const [registrando, setRegistrando] = useState(false);
+  const [verClave, setVerClave] = useState(false);
+  // Al iniciar sesión o crear la cuenta, regresa a donde estaba (por ejemplo, a su reserva)
+  useEffect(() => {
+    setRegistrando(false);
+    if (usuario && !recuperando && volverA !== 'inicio') {
+      setPantalla(volverA);
+      setVolverA('inicio');
+    }
+  }, [usuario]);
+
+  useEffect(() => {
+    if (pantalla !== 'cuenta') setRecuperando(false);
+  }, [pantalla]);
+
+  const [seccion, setSeccion] = useState<'' | 'editar' | 'clave'>('');
+
+  // Al salir de Cuenta se cierran los formularios
+  useEffect(() => {
+    setSeccion('');
+    setClaveActual('');
+    setClaveNueva('');
+  }, [pantalla, usuario]);
+
+  useEffect(() => {
+    if (!usuario) return setTieneNegocio(false);
+    supabase.from('negocios').select('id').eq('dueno', usuario).limit(1)
+      .then(({ data, error }) => { if (!error) setTieneNegocio(data.length > 0); });
+  }, [usuario, pantalla]);
+
+  async function detectar() {
+    try {
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      if (status !== 'granted') return setCiudad('Activa tu ubicación');
+      const pos = await Location.getCurrentPositionAsync({});
+      setPunto({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+      setCiudad(await nombreDe(pos.coords.latitude, pos.coords.longitude));
+    } catch {
+      setCiudad('Elegir ubicación');
+    }
+  }
+
+  // Nombre corto del lugar: "Colonia, Ciudad"
+  async function nombreDe(latitude: number, longitude: number) {
+    try {
+      const [lugar] = await Location.reverseGeocodeAsync({ latitude, longitude });
+      const ciudadCorta = lugar?.city?.replace(' de Córdova y Ordóñez', '');
+      return [lugar?.district, ciudadCorta].filter(Boolean).join(', ') || 'Ubicación elegida';
+    } catch {
+      return 'Ubicación elegida';
+    }
+  }
+
+  async function elegirUbicacion(p: Punto) {
+    setEligiendo(false);
+    setPunto(p);
+    const nombre = await nombreDe(p.lat, p.lng);
+    setCiudad(nombre);
+    // Se recuerda la ubicación elegida a mano
+    localStorage.setItem('servi_ubicacion', JSON.stringify({ ...p, nombre }));
+  }
+
+  function cargarUbicacion() {
+    try {
+      const guardada = JSON.parse(localStorage.getItem('servi_ubicacion') ?? 'null');
+      if (guardada) {
+        setPunto({ lat: guardada.lat, lng: guardada.lng });
+        setCiudad(guardada.nombre);
+        return;
+      }
+    } catch {}
+    detectar();
+  }
+
+  async function cargarNegocios() {
+    setCargando(true);
+    const { data, error } = await supabase
+      .from('negocios')
+      .select('id, nombre, categoria, direccion, foto, horas, descansos, lat, lng, fotos_negocio(id, url), resenas(estrellas), servicios(id, nombre, precio, duracion_min)')
+      .eq('aprobado', true)
+      .order('nombre');
+    setCargando(false);
+    if (error) return setFallo(error.message);
+    setFallo('');
+    setNegocios(data as unknown as Negocio[]);
+  }
+
+  async function cargarCitas() {
+    if (!usuario) return setCitas([]);
+    const { data, error } = await supabase
+      .from('citas')
+      .select('id, fecha, estado, anticipo, reembolso, negocios(nombre), servicios(nombre), resenas(estrellas)')
+      .eq('cliente', usuario)
+      .order('fecha');
+    if (error) return Alert.alert('No se pudieron cargar tus citas', error.message);
+    setCitas(data as unknown as Cita[]);
+  }
+
+  useEffect(() => {
+    cargarUbicacion();
+    cargarNegocios();
+    supabase.auth.getSession().then(({ data }) => setSesion(data.session));
+    const { data } = supabase.auth.onAuthStateChange((_evento, nueva) => setSesion(nueva));
+    return () => data.subscription.unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    if (!usuario) setCitas([]);
+    else cargarCitas();
+  }, [pantalla, usuario]);
+
+  useEffect(() => {
+    setMiNombre(sesion?.user.user_metadata?.nombre ?? '');
+    setMiTelefono(sesion?.user.user_metadata?.telefono ?? '');
+  }, [usuario]);
+
+  // Botón "atrás" de Android
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (seccion) { setSeccion(''); return true; }
+      if (pantalla !== 'inicio') { setPantalla('inicio'); return true; }
+      if (menu) { setMenu(false); return true; }
+      return false;
+    });
+    return () => sub.remove();
+  }, [pantalla, menu, seccion]);
+
+  function cerrar(categoria: string) {
+    setFiltro(categoria);
+    setTexto('');
+    setMenu(false);
+    Keyboard.dismiss();
+  }
+
+  function abrir(n: Negocio) {
+    setNegocio(n);
+    setServicio(0);
+    setDia(0);
+    setHora(null);
+    setAcepto(false);
+    setOcupadas([]);
+    cargarOcupadas(n.id);
+    setPantalla('perfil');
+  }
+
+  const proximos = Array.from({ length: 7 }, (_, i) => {
+    const d = new Date();
+    d.setDate(d.getDate() + i);
+    return d;
+  });
+
+  const fechaElegida = () => {
+    const d = new Date(proximos[dia]);
+    d.setHours(hora ?? 0, 0, 0, 0);
+    return d;
+  };
+
+  function irAEntrar(regresarA: 'inicio' | 'perfil' | 'negocio') {
+    setVolverA(regresarA);
+    setPantalla('cuenta');
+  }
+
+  async function reservar() {
+    if (!usuario || !datosCompletos) return irAEntrar('perfil');
+    if (!negocio || hora === null) return;
+    setOcupado(true);
+    const { error } = await supabase.rpc('reservar', {
+      p_servicio: negocio.servicios[servicio].id,
+      p_fecha: fechaElegida().toISOString(),
+    });
+    setOcupado(false);
+    if (error) return Alert.alert('No se pudo reservar', error.message);
+    setHora(null);
+    setAcepto(false);
+    cargarOcupadas(negocio.id);
+    setPantalla('citas');
+    Alert.alert('¡Cita apartada!', `${negocio.nombre}\n${fechaCorta(fechaElegida())} a las ${hora}:00`);
+  }
+
+  function cancelar(cita: Cita) {
+    const aTiempo = faltanHoras(new Date(cita.fecha)) >= 24;
+    Alert.alert('¿Cancelar cita?', aTiempo ? `Recibirás $${cita.anticipo * 0.9}.` : 'Faltan menos de 24 horas: no hay reembolso.', [
+      { text: 'Conservar', style: 'cancel' },
+      {
+        text: 'Cancelar cita', style: 'destructive',
+        onPress: async () => {
+          const { data, error } = await supabase.rpc('cancelar_cita', { p_cita: cita.id });
+          if (error) return Alert.alert('No se pudo cancelar', error.message);
+          Alert.alert('Cita cancelada', `Reembolso (simulado): $${Number(data)}`);
+          cargarCitas();
+        },
+      },
+    ]);
+  }
+
+  async function calificar(cita: Cita, estrellas: number) {
+    const { error } = await supabase.rpc('calificar', { p_cita: cita.id, p_estrellas: estrellas });
+    if (error) return Alert.alert('No se pudo calificar', error.message);
+    cargarCitas();
+    cargarNegocios();
+  }
+
+  function comoLlegar(n: Negocio) {
+    const destino = n.lat !== null && n.lng !== null ? `${n.lat},${n.lng}` : `${n.direccion}, ${n.nombre}`;
+    Linking.openURL(`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(destino)}`);
+  }
+
+  async function cambiarClave() {
+    const email = sesion?.user.email;
+    if (!email) return;
+    if (!claveActual || claveNueva.length < 8) {
+      return Alert.alert('Revisa', 'Escribe tu contraseña actual y una nueva de al menos 8 caracteres.');
+    }
+    setOcupado(true);
+    const prueba = await supabase.auth.signInWithPassword({ email, password: claveActual });
+    if (prueba.error) {
+      setOcupado(false);
+      return Alert.alert('No se pudo cambiar', 'La contraseña actual no es correcta.');
+    }
+    const { error } = await supabase.auth.updateUser({ password: claveNueva });
+    setOcupado(false);
+    if (error) return Alert.alert('No se pudo cambiar', error.message);
+    setClaveActual('');
+    setClaveNueva('');
+    Keyboard.dismiss();
+    setSeccion('');
+    Alert.alert('Listo', 'Tu contraseña se cambió.');
+  }
+
+  async function cambiarAvatar() {
+    if (!usuario) return;
+    const resultado = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      allowsEditing: true,
+      aspect: [1, 1],
+      quality: 0.5,
+      base64: true,
+    });
+    if (resultado.canceled) return;
+
+    setOcupado(true);
+    try {
+      const imagen = resultado.assets[0];
+      if (!imagen.base64) throw new Error('No se pudo leer la imagen.');
+      const bytes = Uint8Array.from(atob(imagen.base64), x => x.charCodeAt(0));
+      const tipo = imagen.mimeType ?? 'image/jpeg';
+      const ruta = `${usuario}/perfil-${Date.now()}.${tipo.split('/')[1]}`;
+
+      const subida = await supabase.storage.from('fotos').upload(ruta, bytes.buffer, { contentType: tipo });
+      if (subida.error) throw subida.error;
+
+      const avatar = supabase.storage.from('fotos').getPublicUrl(ruta).data.publicUrl;
+      const { error } = await supabase.auth.updateUser({ data: { avatar } });
+      if (error) throw error;
+    } catch (e: any) {
+      Alert.alert('No se pudo subir la foto', e.message);
+    } finally {
+      setOcupado(false);
+    }
+  }
+
+  async function guardarDatos() {
+    if (!miNombre.trim() || miTelefono.replace(/\D/g, '').length < 10) {
+      return Alert.alert('Faltan datos', 'Escribe tu nombre y un teléfono de 10 dígitos.');
+    }
+    setOcupado(true);
+    const { error } = await supabase.auth.updateUser({
+      data: { nombre: miNombre.trim(), telefono: miTelefono.trim() },
+    });
+    setOcupado(false);
+    if (error) return Alert.alert('No se pudo guardar', error.message);
+    Keyboard.dismiss();
+    setSeccion('');
+    if (volverA === 'perfil') {
+      setPantalla('perfil');
+      setVolverA('inicio');
+    } else {
+      Alert.alert('Listo', 'Tus datos se guardaron.');
+    }
+  }
+
+  async function entrar(crearCuenta: boolean) {
+    if (!correo.includes('@') || clave.length < 6) {
+      return Alert.alert('Revisa tus datos', 'Escribe tu correo y una contraseña de al menos 6 caracteres.');
+    }
+    setOcupado(true);
+    const datos = { email: correo.trim(), password: clave };
+    const { data, error } = crearCuenta
+      ? await supabase.auth.signUp(datos)
+      : await supabase.auth.signInWithPassword(datos);
+    setOcupado(false);
+    if (error) {
+      const mensaje = error.message === 'Invalid login credentials' ? 'Correo o contraseña incorrectos.' : error.message;
+      return Alert.alert('No se pudo continuar', mensaje);
+    }
+    if (!data.session) return Alert.alert('Revisa tu correo', 'Confirma tu cuenta y después inicia sesión.');
+    setClave('');
+    Keyboard.dismiss();
+    setPantalla(volverA);
+    setVolverA('inicio');
+  }
+
+  const lista = negocios.filter(n => !filtro || n.categoria === filtro);
+  // Duración del servicio elegido y horas de inicio donde cabe completo
+  const minutos = negocio?.servicios[servicio]?.duracion_min ?? 60;
+  const cabe = (h: number) =>
+    Array.from({ length: Math.ceil(minutos / 60) }, (_, i) => h + i).every(x => negocio?.horas.includes(x));
+  const pronto = hora !== null && faltanHoras(fechaElegida()) < 24;
+  const puedePagar = !usuario || !datosCompletos || (hora !== null && acepto && !ocupado);
+
+  if (bienvenida && !sesion) {
+    const caminos = [
+      { tipo: 'cliente', icono: 'search', color: '#0891b2', titulo: 'Busco un servicio', texto: 'Compara precios, fotos y reserva tu hora.' },
+      { tipo: 'negocio', icono: 'storefront', color: '#c026d3', titulo: 'Tengo un negocio', texto: 'Publica tus servicios y recibe clientes.' },
+    ] as const;
     return (
-      <ThemedText type="small">
-        shake device or press <ThemedText type="code">m</ThemedText> in terminal
-      </ThemedText>
+      <View style={{ flex: 1, backgroundColor: c.fondo, overflow: 'hidden' }}>
+        <StatusBar style="auto" />
+        <View style={{ position: 'absolute', top: -130, right: -90, width: 340, height: 340, borderRadius: 170, backgroundColor: '#2563eb', opacity: 0.18 }} />
+        <View style={{ position: 'absolute', bottom: -150, left: -110, width: 360, height: 360, borderRadius: 180, backgroundColor: '#2563eb', opacity: 0.16 }} />
+        <ScrollView contentContainerStyle={{ flexGrow: 1, justifyContent: 'center', padding: 24, gap: 16 }}>
+          <View style={{ alignItems: 'center', gap: 10, marginBottom: 20 }}>
+            <View style={{ width: 88, height: 88, borderRadius: 28, backgroundColor: '#2563eb', alignItems: 'center', justifyContent: 'center', transform: [{ rotate: '-6deg' }] }}>
+              <Ionicons name="calendar" size={44} color="#ffffff" />
+            </View>
+            <Text style={[s.titulo, { fontSize: 44, letterSpacing: 4 }]}>SERVI</Text>
+            <Text style={[s.gris, { fontSize: 17, textAlign: 'center' }]}>Todo lo que necesitas en tu ciudad, a un toque.</Text>
+          </View>
+
+          {caminos.map(x => (
+            <Pressable key={x.tipo}
+              style={[s.tarjeta, { flexDirection: 'row', alignItems: 'center', padding: 18, gap: 14 }]}
+              onPress={() => {
+                localStorage.setItem('servi_tipo', x.tipo);
+                setRegistrando(x.tipo === 'negocio');
+                cerrarBienvenida(x.tipo === 'negocio' ? 'cuenta' : 'inicio');
+              }}>
+              <View style={{ width: 54, height: 54, borderRadius: 18, backgroundColor: x.color, alignItems: 'center', justifyContent: 'center' }}>
+                <Ionicons name={x.icono} size={26} color="#fff" />
+              </View>
+              <View style={{ flex: 1, gap: 4 }}>
+                <Text style={[s.blanco, { fontSize: 18, fontWeight: '700' }]}>{x.titulo}</Text>
+                <Text style={s.gris}>{x.texto}</Text>
+              </View>
+              <Ionicons name="chevron-forward" size={22} color={c.suave} />
+            </Pressable>
+          ))}
+
+          <Pressable style={{ padding: 16, alignItems: 'center' }} onPress={() => cerrarBienvenida('cuenta')}>
+            <Text style={s.verde}>Ya tengo cuenta, iniciar sesión</Text>
+          </Pressable>
+        </ScrollView>
+      </View>
     );
   }
-  const shortcut = Platform.OS === 'android' ? 'cmd+m (or ctrl+m)' : 'cmd+d';
+
   return (
-    <ThemedText type="small">
-      press <ThemedText type="code">{shortcut}</ThemedText>
-    </ThemedText>
+    <SafeAreaView style={s.fondo}>
+      <StatusBar style="auto" />
+      <ScrollView
+        key={pantalla}
+        contentContainerStyle={s.contenido}
+        keyboardShouldPersistTaps="handled"
+        automaticallyAdjustKeyboardInsets
+        refreshControl={pantalla === 'inicio' ? <RefreshControl refreshing={cargando} onRefresh={cargarNegocios} /> : undefined}
+      >
+        {pantalla === 'inicio' && (
+          <>
+            <View style={s.fila}>
+              <Text style={s.logo}>SERVI</Text>
+              <Pressable style={[s.ciudad, { flexShrink: 1, flexDirection: 'row', alignItems: 'center', gap: 6 }]} onPress={() => setEligiendo(true)}>
+                <Ionicons name="location-outline" size={18} color={c.verde} />
+                <Text style={[s.blanco, { flexShrink: 1 }]} numberOfLines={1}>{ciudad}</Text>
+                <Ionicons name="chevron-down" size={16} color={c.suave} />
+              </Pressable>
+            </View>
+            <Text style={s.titulo}>Encuentra y reserva{'\n'}en minutos</Text>
+            <TextInput style={s.buscador} placeholder="¿Qué servicio necesitas?"
+              placeholderTextColor="#64748b" value={texto}
+              onChangeText={t => { setTexto(t); setMenu(true); }} onFocus={() => setMenu(true)} />
+
+            {menu ? (
+              <>
+                <Pressable onPress={() => cerrar('')}><Text style={s.verde}>Cerrar y ver todos</Text></Pressable>
+                {!!texto.trim() && negocios
+                  .filter(n => [n.nombre, ...n.servicios.map(x => x.nombre)].some(x => limpiar(x).includes(limpiar(texto.trim()))))
+                  .map(n => (
+                    <Pressable key={n.id} style={s.opcion} onPress={() => { cerrar(''); abrir(n); }}>
+                      <Text style={[s.blanco, { flex: 1 }]}>{n.nombre}</Text>
+                      <Text style={s.gris}>{promedio(n.resenas)}</Text>
+                    </Pressable>
+                  ))}
+                {grupos.map(g => {
+                  const items = g.items.split('|').map(separar)
+                    .filter(cat => limpiar(cat.nombre).includes(limpiar(texto)));
+                  if (!items.length) return null;
+                  return (
+                    <View key={g.nombre} style={{ gap: 10 }}>
+                      <Text style={s.subtitulo}>{g.nombre}</Text>
+                      <View style={s.rejilla}>
+                        {items.map(cat => (
+                          <Pressable key={cat.nombre} style={s.celda} onPress={() => cerrar(cat.nombre)}>
+                            <View style={[s.circulo, { backgroundColor: g.color }]}>
+                              <MaterialCommunityIcons name={cat.icono as any} size={28} color="#fff" />
+                            </View>
+                            <Text style={s.etiqueta}>{cat.nombre}</Text>
+                          </Pressable>
+                        ))}
+                      </View>
+                    </View>
+                  );
+                })}
+              </>
+            ) : (
+              <>
+                {negocios.length > 0 && (
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 14 }}>
+                    {Array.from(new Set(negocios.map(n => n.categoria))).map(categoria => {
+                      const a = aspecto(categoria);
+                      return (
+                        <Pressable key={categoria} style={{ width: 82, alignItems: 'center', gap: 6 }}
+                          onPress={() => cerrar(filtro === categoria ? '' : categoria)}>
+                          <View style={[s.circulo, { width: 58, height: 58, borderRadius: 29, backgroundColor: 'transparent', borderWidth: filtro === categoria ? 2 : 1, borderColor: filtro === categoria ? c.verde : c.borde }]}>
+                            <MaterialCommunityIcons name={a.icono as any} size={24} color={c.verde} />
+                          </View>
+                          <Text style={s.etiqueta} numberOfLines={2}>{categoria}</Text>
+                        </Pressable>
+                      );
+                    })}
+                  </ScrollView>
+                )}
+                <View style={s.fila}>
+                  <Text style={s.subtitulo}>{filtro || 'Negocios disponibles'}</Text>
+                  {!!filtro && <Pressable onPress={() => cerrar('')}><Text style={s.verde}>Ver todos</Text></Pressable>}
+                </View>
+                {!!fallo && <Text style={s.textoCancelar}>No se pudo conectar: {fallo}</Text>}
+                {!fallo && !cargando && !lista.length && <Text style={s.gris}>Aún no hay negocios aquí.</Text>}
+                {lista.map(n => {
+                  const a = aspecto(n.categoria);
+                  return (
+                    <Pressable key={n.id} style={s.tarjeta} onPress={() => abrir(n)}>
+                      {n.foto ? (
+                        <Image source={{ uri: n.foto }} style={s.imagen} />
+                      ) : (
+                        <View style={[s.foto, { backgroundColor: a.color }]}>
+                          <MaterialCommunityIcons name={a.icono as any} size={64} color="#fff" />
+                        </View>
+                      )}
+                      <View style={s.info}>
+                        <Text style={s.nombre}>{n.nombre}</Text>
+                        <Text style={s.blanco}>{promedio(n.resenas)}</Text>
+                        <Text style={s.gris}>
+                          {n.categoria}
+                          {n.servicios.length > 0 && ` · Desde $${Math.min(...n.servicios.map(x => x.precio))} MXN`}
+                        </Text>
+                        <View style={s.boton}><Text style={s.textoBoton}>Ver y reservar</Text></View>
+                      </View>
+                    </Pressable>
+                  );
+                })}
+              </>
+            )}
+          </>
+        )}
+
+        {pantalla === 'perfil' && negocio && (
+          <>
+            <Pressable onPress={() => setPantalla('inicio')}><Text style={s.verde}>Volver</Text></Pressable>
+            {negocio.foto ? (
+              <Image source={{ uri: negocio.foto }} style={[s.imagen, { borderRadius: 24 }]} />
+            ) : (
+              <View style={[s.foto, { backgroundColor: aspecto(negocio.categoria).color, borderRadius: 24 }]}>
+                <MaterialCommunityIcons name={aspecto(negocio.categoria).icono as any} size={72} color="#fff" />
+              </View>
+            )}
+            <Text style={s.titulo}>{negocio.nombre}</Text>
+            <Text style={s.blanco}>{promedio(negocio.resenas)}</Text>
+            <Text style={s.gris}>{negocio.direccion}</Text>
+            {negocio.fotos_negocio.length > 0 && (
+              <>
+                <Text style={s.subtitulo}>Nuestros trabajos</Text>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 10 }}>
+                  {negocio.fotos_negocio.map(f => (
+                    <Image key={f.id} source={{ uri: f.url }} style={{ width: 220, height: 220, borderRadius: 18 }} />
+                  ))}
+                </ScrollView>
+              </>
+            )}
+            {negocio.lat !== null && negocio.lng !== null && (
+              <View style={s.mapa}>
+                <MapView
+                  key={negocio.id}
+                  style={{ flex: 1 }}
+                  initialRegion={{ latitude: negocio.lat, longitude: negocio.lng, latitudeDelta: 0.008, longitudeDelta: 0.008 }}
+                  scrollEnabled={false}
+                  rotateEnabled={false}
+                  pitchEnabled={false}
+                >
+                  <Marker coordinate={{ latitude: negocio.lat, longitude: negocio.lng }} title={negocio.nombre} />
+                </MapView>
+              </View>
+            )}
+            <Pressable style={s.chip} onPress={() => comoLlegar(negocio)}>
+              <Text style={[s.verde, { textAlign: 'center' }]}>Cómo llegar</Text>
+            </Pressable>
+
+            {!negocio.servicios.length ? (
+              <Text style={s.gris}>Este negocio todavía no publica sus servicios.</Text>
+            ) : (
+              <>
+                <Text style={s.subtitulo}>1. Elige el servicio</Text>
+                {negocio.servicios.map((x, i) => (
+                  <Pressable key={x.id} style={[s.opcion, servicio === i && s.elegida]} onPress={() => { setServicio(i); setHora(null); }}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={s.blanco}>{x.nombre}</Text>
+                      <Text style={s.gris}>{duracionTexto(x.duracion_min)}</Text>
+                    </View>
+                    <Text style={s.blanco}>${x.precio}</Text>
+                  </Pressable>
+                ))}
+
+                <Text style={s.subtitulo}>2. Elige el día</Text>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+                  {proximos.map((d, i) => (
+                    <Pressable key={i} disabled={negocio.descansos.includes(d.getDay())}
+                      style={[s.chip, dia === i && s.elegida, negocio.descansos.includes(d.getDay()) && { opacity: 0.3 }]}
+                      onPress={() => { setDia(i); setHora(null); }}>
+                      <Text style={s.blanco}>{fechaCorta(d)}{negocio.descansos.includes(d.getDay()) ? ' · Cerrado' : ''}</Text>
+                    </Pressable>
+                  ))}
+                </ScrollView>
+
+                <Text style={s.subtitulo}>3. Elige la hora de inicio</Text>
+                <View style={s.horas}>
+                  {negocio.horas.filter(cabe).map(h => {
+                    const d = new Date(proximos[dia]);
+                    d.setHours(h, 0, 0, 0);
+                    const inicio = d.getTime();
+                    const final = inicio + minutos * 60000;
+                    const tomada = ocupadas.some(([i, f]) => inicio < f && final > i);
+                    const bloqueada = tomada || faltanHoras(d) <= 0 || negocio.descansos.includes(d.getDay());
+                    return (
+                      <Pressable key={h} disabled={bloqueada} style={[s.chip, hora === h && s.elegida, bloqueada && { opacity: 0.3 }]} onPress={() => setHora(h)}>
+                        <Text style={s.blanco}>{h}:00{tomada ? ' · Ocupado' : ''}</Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+                {!negocio.horas.filter(cabe).length && <Text style={s.gris}>Este servicio no alcanza en el horario del negocio.</Text>}
+                {hora !== null && (
+                  <Text style={s.gris}>
+                    Tu cita dura {duracionTexto(minutos)} y termina a las {horaTexto(new Date(fechaElegida().getTime() + minutos * 60000))}.
+                  </Text>
+                )}
+
+                <View style={s.aviso}>
+                  <Text style={s.avisoTitulo}>Política de cancelación (anticipo ${ANTICIPO})</Text>
+                  <Text style={s.avisoTexto}>• Con 24 horas o más: recibes ${ANTICIPO * 0.9} (se retienen ${ANTICIPO * 0.1} por costos de pago).</Text>
+                  <Text style={s.avisoTexto}>• Con menos de 24 horas o si no asistes: pierdes todo el anticipo.</Text>
+                  <Text style={s.avisoTexto}>• Si el negocio cancela: recibes el 100%.</Text>
+                  {pronto && <Text style={s.avisoTitulo}>Atención: esta cita es en menos de 24 horas: si cancelas, no hay reembolso.</Text>}
+                </View>
+
+                <Pressable style={s.fila} onPress={() => setAcepto(!acepto)}>
+                  <Ionicons name={acepto ? 'checkbox' : 'square-outline'} size={28} color={c.verde} />
+                  <Text style={[s.blanco, { flex: 1 }]}>Acepto la política y confirmo que puedo asistir.</Text>
+                </Pressable>
+
+                <Text style={s.gris}>Al reservar, compartimos con este negocio tu nombre, teléfono, foto de perfil y tu historial de citas con él.</Text>
+
+                <Pressable disabled={!puedePagar} style={[s.boton, !puedePagar && { opacity: 0.4 }]} onPress={reservar}>
+                  <Text style={s.textoBoton}>{!usuario ? 'Inicia sesión para reservar' : !datosCompletos ? 'Completa tu nombre y teléfono' : `Pagar anticipo $${ANTICIPO} (simulado)`}</Text>
+                </Pressable>
+              </>
+            )}
+          </>
+        )}
+
+        {pantalla === 'citas' && (
+          <>
+            <Text style={s.titulo}>Mis citas</Text>
+            {!usuario && (
+              <Pressable style={s.boton} onPress={() => irAEntrar('inicio')}>
+                <Text style={s.textoBoton}>Inicia sesión para ver tus citas</Text>
+              </Pressable>
+            )}
+            {!!usuario && !citas.length && <Text style={s.gris}>Todavía no tienes citas.</Text>}
+            {citas.map(cita => {
+              const fecha = new Date(cita.fecha);
+              const activa = cita.estado === 'confirmada';
+              return (
+                <View key={cita.id} style={[s.tarjeta, s.info]}>
+                  <Text style={s.nombre}>{cita.negocios?.nombre}</Text>
+                  <Text style={s.gris}>{cita.servicios?.nombre} · {fechaCorta(fecha)}, {fecha.getHours()}:00</Text>
+                  <Text style={s.verde}>
+                    {activa ? 'Confirmada (pago simulado)' : `Cancelada. Reembolso: $${Number(cita.reembolso)}`}
+                  </Text>
+                  {activa && faltanHoras(fecha) <= 0 && (
+                    cita.resenas ? (
+                      <Text style={s.blanco}>Tu calificación: {cita.resenas.estrellas} de 5</Text>
+                    ) : (
+                      <>
+                        <Text style={s.gris}>¿Cómo te fue? Toca tu calificación:</Text>
+                        <View style={s.horas}>
+                          {[1, 2, 3, 4, 5].map(n => (
+                            <Pressable key={n} style={s.chip} onPress={() => calificar(cita, n)}>
+                              <Ionicons name="star" size={20} color="#f59e0b" accessibilityLabel={`${n} estrellas`} />
+                              <Text style={s.blanco}>{n}</Text>
+                            </Pressable>
+                          ))}
+                        </View>
+                      </>
+                    )
+                  )}
+                  {activa && faltanHoras(fecha) > 0 && (
+                    <Pressable style={s.cancelar} onPress={() => cancelar(cita)}>
+                      <Text style={s.textoCancelar}>Cancelar cita</Text>
+                    </Pressable>
+                  )}
+                </View>
+              );
+            })}
+          </>
+        )}
+
+        {pantalla === 'negocio' && (
+          <MiNegocio
+            usuario={usuario}
+            categorias={grupos.flatMap(g => g.items.split('|').map(separar))}
+            s={s}
+            c={c}
+            onEntrar={() => irAEntrar('negocio')}
+          />
+        )}
+
+        {pantalla === 'cuenta' && (
+          <>
+            {!!sesion && !recuperando && <Text style={s.titulo}>{seccion === 'clave' ? 'Cambiar contraseña' : seccion === 'editar' || !datosCompletos ? 'Editar perfil' : 'Mi perfil'}</Text>}
+            {recuperando ? (
+              <Recuperar s={s} c={c} correoInicial={correo} onSalir={() => setRecuperando(false)} />
+            ) : sesion ? (
+              <>
+                {!!seccion && (
+                  <Pressable onPress={() => {
+                    setSeccion('');
+                    setMiNombre(sesion.user.user_metadata?.nombre ?? '');
+                    setMiTelefono(sesion.user.user_metadata?.telefono ?? '');
+                    setClaveActual('');
+                    setClaveNueva('');
+                  }}>
+                    <Text style={s.verde}>Volver a mi perfil</Text>
+                  </Pressable>
+                )}
+
+                {seccion === 'clave' ? (
+                  <>
+                    <TextInput style={s.buscador} placeholder="Contraseña actual" placeholderTextColor="#64748b"
+                      value={claveActual} onChangeText={setClaveActual} autoCapitalize="none" secureTextEntry />
+                    <TextInput style={s.buscador} placeholder="Contraseña nueva (mínimo 8)" placeholderTextColor="#64748b"
+                      value={claveNueva} onChangeText={setClaveNueva} autoCapitalize="none" secureTextEntry />
+                    <Pressable disabled={ocupado} style={s.boton} onPress={cambiarClave}>
+                      <Text style={s.textoBoton}>{ocupado ? 'Guardando…' : 'Cambiar contraseña'}</Text>
+                    </Pressable>
+                  </>
+                ) : seccion === 'editar' || !datosCompletos ? (
+                  <>
+                    <Text style={s.gris}>Nombre</Text>
+                    <TextInput style={s.buscador} placeholder="Tu nombre" placeholderTextColor="#64748b"
+                      value={miNombre} onChangeText={setMiNombre} />
+                    <Text style={s.gris}>Teléfono</Text>
+                    <TextInput style={s.buscador} placeholder="10 dígitos" placeholderTextColor="#64748b"
+                      value={miTelefono} onChangeText={setMiTelefono} keyboardType="phone-pad" />
+                    <Pressable disabled={ocupado} style={s.boton} onPress={guardarDatos}>
+                      <Text style={s.textoBoton}>{ocupado ? 'Guardando…' : 'Guardar'}</Text>
+                    </Pressable>
+                  </>
+                ) : (
+                  <>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                      <Pressable disabled={ocupado} onPress={cambiarAvatar} accessibilityLabel="Cambiar foto">
+                        {sesion.user.user_metadata?.avatar ? (
+                          <Image source={{ uri: sesion.user.user_metadata.avatar }} style={{ width: 90, height: 90, borderRadius: 45 }} />
+                        ) : (
+                          <View style={{ width: 90, height: 90, borderRadius: 45, backgroundColor: '#2563eb', alignItems: 'center', justifyContent: 'center' }}>
+                            <Text style={s.inicial}>{String(sesion.user.user_metadata?.nombre).charAt(0).toUpperCase()}</Text>
+                          </View>
+                        )}
+                        <View style={{ position: 'absolute', right: 0, bottom: 0, backgroundColor: '#2563eb', borderRadius: 14, padding: 5, borderWidth: 2, borderColor: c.fondo }}>
+                          <Ionicons name={ocupado ? 'hourglass' : 'add'} size={16} color="#fff" />
+                        </View>
+                      </Pressable>
+                      {[
+                        ['Próximas', citas.filter(x => x.estado === 'confirmada' && new Date(x.fecha) > new Date()).length],
+                        ['Pasadas', citas.filter(x => x.estado === 'confirmada' && new Date(x.fecha) <= new Date()).length],
+                        ['Canceladas', citas.filter(x => x.estado === 'cancelada').length],
+                      ].map(([etiqueta, total]) => (
+                        <Pressable key={etiqueta} style={{ flex: 1, alignItems: 'center' }} onPress={() => setPantalla('citas')}>
+                          <Text style={[s.blanco, { fontSize: 20, fontWeight: '800' }]}>{total}</Text>
+                          <Text style={[s.gris, { fontSize: 12 }]}>{etiqueta}</Text>
+                        </Pressable>
+                      ))}
+                    </View>
+
+                    <View style={{ gap: 2 }}>
+                      <Text style={[s.blanco, { fontSize: 17, fontWeight: '700' }]}>{sesion.user.user_metadata?.nombre}</Text>
+                      <Text style={s.gris}>{sesion.user.email}</Text>
+                      <Text style={s.gris}>{sesion.user.user_metadata?.telefono}</Text>
+                    </View>
+
+                    <View style={{ flexDirection: 'row', gap: 8 }}>
+                      {([['Editar perfil', () => setSeccion('editar')], ['Mis citas', () => setPantalla('citas')]] as const).map(([titulo, accion]) => (
+                        <Pressable key={titulo} onPress={accion} style={{ flex: 1, backgroundColor: c.borde, borderRadius: 10, paddingVertical: 10, alignItems: 'center' }}>
+                          <Text style={[s.blanco, { fontWeight: '700' }]}>{titulo}</Text>
+                        </Pressable>
+                      ))}
+                    </View>
+
+                    {([
+                      ['Cuenta', 'Cambiar contraseña', 'lock-closed-outline', () => setSeccion('clave')],
+                      ['Negocios', tieneNegocio ? 'Administrar mi negocio' : 'Registrar mi negocio', 'storefront-outline', () => setPantalla('negocio')],
+                    ] as const).map(([grupo, titulo, icono, accion]) => (
+                      <View key={grupo} style={{ borderTopWidth: 1, borderColor: c.borde, paddingTop: 14 }}>
+                        <Text style={[s.gris, { fontSize: 12 }]}>{grupo}</Text>
+                        <Pressable style={{ flexDirection: 'row', alignItems: 'center', gap: 14, paddingVertical: 12 }} onPress={accion}>
+                          <Ionicons name={icono} size={24} color={c.texto} />
+                          <Text style={[s.blanco, { flex: 1, fontSize: 16 }]}>{titulo}</Text>
+                          <Ionicons name="chevron-forward" size={20} color={c.suave} />
+                        </Pressable>
+                      </View>
+                    ))}
+
+                    <PanelAdmin key={usuario} s={s} c={c} onCambio={cargarNegocios} />
+                  </>
+                )}
+
+                {!seccion && (
+                  <Pressable style={s.cancelar} onPress={() => supabase.auth.signOut()}>
+                    <Text style={s.textoCancelar}>Cerrar sesión</Text>
+                  </Pressable>
+                )}
+              </>
+            ) : (
+              registrando ? (
+                <Registro s={s} c={c} onCancelar={() => setRegistrando(false)} />
+              ) : (
+                <>
+                  <View style={{ backgroundColor: '#1e3a8a', borderRadius: 30, padding: 26, gap: 10, overflow: 'hidden' }}>
+                    <View style={{ position: 'absolute', top: -50, right: -30, width: 170, height: 170, borderRadius: 85, borderWidth: 26, borderColor: '#60a5fa', opacity: 0.3 }} />
+                    <View style={{ width: 56, height: 56, borderRadius: 18, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center' }}>
+                      <Ionicons name="calendar" size={28} color="#1e3a8a" />
+                    </View>
+                    <Text style={{ color: '#fff', fontSize: 28, fontWeight: '800' }}>Qué bueno verte</Text>
+                    <Text style={{ color: '#dbeafe' }}>Inicia sesión para reservar y ver tus citas.</Text>
+                  </View>
+
+                  <View style={[s.buscador, { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 4 }]}>
+                    <Ionicons name="mail-outline" size={20} color="#64748b" />
+                    <TextInput style={{ flex: 1, color: '#0f172a', fontSize: 16, paddingVertical: 14 }} placeholder="Correo" placeholderTextColor="#64748b"
+                      value={correo} onChangeText={setCorreo} autoCapitalize="none" autoCorrect={false} keyboardType="email-address" />
+                  </View>
+                  <View style={[s.buscador, { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 4 }]}>
+                    <Ionicons name="lock-closed-outline" size={20} color="#64748b" />
+                    <TextInput style={{ flex: 1, color: '#0f172a', fontSize: 16, paddingVertical: 14 }} placeholder="Contraseña" placeholderTextColor="#64748b"
+                      value={clave} onChangeText={setClave} autoCapitalize="none" secureTextEntry={!verClave} />
+                    <Pressable onPress={() => setVerClave(!verClave)} accessibilityLabel="Mostrar contraseña" style={{ padding: 6 }}>
+                      <Ionicons name={verClave ? 'eye-off-outline' : 'eye-outline'} size={22} color="#64748b" />
+                    </Pressable>
+                  </View>
+                  <Pressable style={{ alignSelf: 'flex-end', padding: 4 }} onPress={() => setRecuperando(true)}>
+                    <Text style={s.verde}>¿Olvidaste tu contraseña?</Text>
+                  </Pressable>
+                  {ocupado && <ActivityIndicator color={c.verde} />}
+                  <Pressable disabled={ocupado} style={s.boton} onPress={() => entrar(false)}>
+                    <Text style={s.textoBoton}>Iniciar sesión</Text>
+                  </Pressable>
+                  <Pressable style={s.chip} onPress={() => setRegistrando(true)}>
+                    <Text style={[s.verde, { textAlign: 'center' }]}>Crear cuenta nueva</Text>
+                  </Pressable>
+                </>
+              )
+            )}
+            {!sesion && !registrando && !recuperando && (
+              <Pressable style={{ paddingVertical: 16, alignItems: 'center' }} onPress={() => setPantalla('negocio')}>
+                <Text style={s.verde}>¿Tienes un negocio? Regístralo</Text>
+              </Pressable>
+            )}
+          </>
+        )}
+      </ScrollView>
+
+      <SelectorUbicacion visible={eligiendo} titulo="¿Dónde estás?" inicial={punto} s={s} c={c}
+        onCerrar={() => setEligiendo(false)} onElegir={elegirUbicacion} />
+
+      <View style={s.barra}>
+        {([['inicio', 'Buscar', 'home'], ['citas', 'Mis citas', 'calendar'], ['negocio', 'Mi negocio', 'storefront'], ['cuenta', 'Cuenta', 'person-circle']] as const).filter(([id]) => id !== 'negocio' || tieneNegocio).map(([id, nombre, icono]) => {
+          const activo = pantalla === id || (id === 'inicio' && pantalla === 'perfil');
+          const avatar = id === 'cuenta' ? sesion?.user.user_metadata?.avatar : null;
+          const pendientes = id === 'citas' ? citas.filter(x => x.estado === 'confirmada' && new Date(x.fecha) > new Date()).length : 0;
+          return (
+            <Pressable key={id} accessibilityLabel={nombre} accessibilityState={{ selected: activo }}
+              style={{ flex: 1, alignItems: 'center', paddingVertical: 8 }} onPress={() => { setVolverA('inicio'); setPantalla(id); }}>
+              <View style={{ paddingHorizontal: 18, paddingVertical: 8 }}>
+                {avatar ? (
+                  <Image source={{ uri: avatar }} style={{ width: 23, height: 23, borderRadius: 12, borderWidth: activo ? 2 : 0, borderColor: c.texto }} />
+                ) : (
+                  <Ionicons name={activo ? icono : `${icono}-outline`} size={23} color={activo ? c.texto : c.suave} />
+                )}
+                {pendientes > 0 && (
+                  <View style={{ position: 'absolute', top: 2, right: 6, minWidth: 18, height: 18, borderRadius: 9, backgroundColor: '#ef4444', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4 }}>
+                    <Text style={{ color: '#fff', fontSize: 11, fontWeight: '700' }}>{pendientes}</Text>
+                  </View>
+                )}
+              </View>
+            </Pressable>
+          );
+        })}
+      </View>
+    </SafeAreaView>
   );
 }
 
-export default function HomeScreen() {
-  return (
-    <ThemedView style={styles.container}>
-      <SafeAreaView style={styles.safeArea}>
-        <ThemedView style={styles.heroSection}>
-          <AnimatedIcon />
-          <ThemedText type="title" style={styles.title}>
-            Welcome to&nbsp;Expo
-          </ThemedText>
-        </ThemedView>
-
-        <ThemedText type="code" style={styles.code}>
-          get started
-        </ThemedText>
-
-        <ThemedView type="backgroundElement" style={styles.stepContainer}>
-          <HintRow
-            title="Try editing"
-            hint={<ThemedText type="code">src/app/index.tsx</ThemedText>}
-          />
-          <HintRow title="Dev tools" hint={getDevMenuHint()} />
-          <HintRow
-            title="Fresh start"
-            hint={<ThemedText type="code">npm run reset-project</ThemedText>}
-          />
-        </ThemedView>
-
-        {Platform.OS === 'web' && <WebBadge />}
-      </SafeAreaView>
-    </ThemedView>
-  );
-}
-
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    justifyContent: 'center',
-    flexDirection: 'row',
-  },
-  safeArea: {
-    flex: 1,
-    paddingHorizontal: Spacing.four,
-    alignItems: 'center',
-    gap: Spacing.three,
-    paddingBottom: BottomTabInset + Spacing.three,
-    maxWidth: MaxContentWidth,
-  },
-  heroSection: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    flex: 1,
-    paddingHorizontal: Spacing.four,
-    gap: Spacing.four,
-  },
-  title: {
-    textAlign: 'center',
-  },
-  code: {
-    textTransform: 'uppercase',
-  },
-  stepContainer: {
-    gap: Spacing.three,
-    alignSelf: 'stretch',
-    paddingHorizontal: Spacing.three,
-    paddingVertical: Spacing.four,
-    borderRadius: Spacing.four,
-  },
+const crearEstilos = (c: typeof temas.claro) => StyleSheet.create({
+  fondo: { flex: 1, backgroundColor: c.fondo },
+  contenido: { padding: 20, gap: 22, paddingBottom: 48 },
+  fila: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10 },
+  logo: { color: c.verde, fontSize: 22, fontWeight: '900', letterSpacing: 2 },
+  ciudad: { backgroundColor: c.tarjeta, borderWidth: 1, borderColor: c.borde, borderRadius: 99, paddingHorizontal: 14, paddingVertical: 10 },
+  titulo: { color: c.texto, fontSize: 30, fontWeight: '800', lineHeight: 36 },
+  subtitulo: { color: c.texto, fontSize: 19, fontWeight: '700', flexShrink: 1, marginTop: 16 },
+  blanco: { color: c.texto, fontSize: 15 },
+  gris: { color: c.suave, fontSize: 14 },
+  verde: { color: c.verde, fontSize: 15, fontWeight: '600' },
+  buscador: { backgroundColor: '#fff', color: '#0f172a', borderRadius: 18, padding: 18, borderWidth: 1, borderColor: c.borde, fontSize: 16 },
+  rejilla: { flexDirection: 'row', flexWrap: 'wrap', rowGap: 24 },
+  celda: { width: '33.33%', alignItems: 'center', gap: 6, paddingHorizontal: 4 },
+  circulo: { width: 66, height: 66, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
+  etiqueta: { color: c.texto, fontSize: 12, textAlign: 'center' },
+  tarjeta: { backgroundColor: c.tarjeta, borderWidth: 1, borderColor: c.borde, borderRadius: 24, overflow: 'hidden' },
+  foto: { height: 140, alignItems: 'center', justifyContent: 'center' },
+  imagen: { width: '100%', height: 180 },
+  info: { padding: 18, gap: 12 },
+  cabecera: { alignItems: 'center', gap: 6 },
+  avatar: { width: 96, height: 96, borderRadius: 48, backgroundColor: '#2563eb', alignItems: 'center', justifyContent: 'center', marginBottom: 8 },
+  inicial: { color: '#ffffff', fontSize: 40, fontWeight: '800' },
+  renglon: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 18, borderBottomWidth: 1, borderColor: c.borde },
+  mapa: { height: 220, borderRadius: 24, overflow: 'hidden' },
+  nombre: { color: c.texto, fontSize: 19, fontWeight: '700' },
+  boton: { backgroundColor: '#2563eb', borderRadius: 14, padding: 16, alignItems: 'center' },
+  textoBoton: { color: '#ffffff', fontWeight: '700', fontSize: 16 },
+  opcion: { flexDirection: 'row', justifyContent: 'space-between', backgroundColor: c.tarjeta, borderRadius: 14, padding: 16, borderWidth: 2, borderColor: c.borde },
+  chip: { backgroundColor: c.tarjeta, borderRadius: 12, padding: 14, borderWidth: 2, borderColor: c.borde },
+  elegida: { borderColor: '#2563eb' },
+  horas: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  aviso: { backgroundColor: c.aviso, borderRadius: 16, padding: 16, gap: 8 },
+  avisoTitulo: { color: c.avisoTexto, fontWeight: '700', fontSize: 14 },
+  avisoTexto: { color: c.avisoTexto, fontSize: 14, lineHeight: 20 },
+  cancelar: { borderWidth: 2, borderColor: c.rojo, borderRadius: 12, padding: 12, alignItems: 'center' },
+  textoCancelar: { color: c.rojo, fontWeight: '700' },
+  barra: { flexDirection: 'row', borderTopWidth: 1, borderColor: c.borde },
+  pestana: { flex: 1, alignItems: 'center', paddingVertical: 16 },
 });

@@ -1,0 +1,171 @@
+import { Ionicons } from '@expo/vector-icons';
+import { useEffect, useState } from 'react';
+import { Alert, Image, Linking, Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { supabase } from './supabase';
+
+type Negocio = {
+  id: number;
+  nombre: string;
+  categoria: string;
+  direccion: string | null;
+  telefono: string | null;
+  foto: string | null;
+  aprobado: boolean;
+  rechazado: boolean;
+  motivo: string | null;
+  lat: number | null;
+  lng: number | null;
+  horas: number[];
+  descansos: number[];
+  responsable: string | null;
+  correo: string | null;
+  servicios: { id: number; nombre: string; precio: number }[];
+  fotos: { id: number; url: string }[];
+};
+type Props = { s: any; c: any; onCambio: () => void };
+
+const DIAS = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
+const estado = (n: Negocio) => (n.aprobado ? 'Aprobados' : n.rechazado ? 'Rechazados' : 'Pendientes');
+
+export default function PanelAdmin({ s, c, onCambio }: Props) {
+  const [admin, setAdmin] = useState(false);
+  const [abierto, setAbierto] = useState(false);
+  const [lista, setLista] = useState<Negocio[]>([]);
+  const [vista, setVista] = useState('Pendientes');
+  const [elegido, setElegido] = useState<Negocio | null>(null);
+  const [motivo, setMotivo] = useState('');
+  const [ocupado, setOcupado] = useState(false);
+
+  async function cargar() {
+    const { data: es } = await supabase.rpc('es_admin');
+    setAdmin(es === true);
+    if (es !== true) return;
+    const { data, error } = await supabase.rpc('admin_negocios');
+    if (error) return Alert.alert('No se pudo cargar el panel', error.message);
+    setLista(data as Negocio[]);
+  }
+
+  useEffect(() => { cargar(); }, []);
+
+  function ver(n: Negocio | null) {
+    setElegido(n);
+    setMotivo('');
+  }
+
+  async function revisar(aprobar: boolean) {
+    if (!elegido) return;
+    if (!aprobar && !motivo.trim()) return Alert.alert('Falta el motivo', 'Escribe qué debe corregir el negocio.');
+    setOcupado(true);
+    const { error } = await supabase.rpc('admin_revisar', { p_negocio: elegido.id, p_aprobar: aprobar, p_motivo: motivo.trim() });
+    setOcupado(false);
+    if (error) return Alert.alert('No se pudo guardar', error.message);
+    ver(null);
+    cargar();
+    onCambio();
+  }
+
+  if (!admin) return null;
+
+  const pendientes = lista.filter(n => estado(n) === 'Pendientes').length;
+  const visibles = lista.filter(n => estado(n) === vista);
+
+  const dato = (icono: any, texto: string) => (
+    <View style={{ flexDirection: 'row', gap: 12, alignItems: 'center' }}>
+      <Ionicons name={icono} size={20} color={c.suave} />
+      <Text style={[s.blanco, { flex: 1 }]}>{texto}</Text>
+    </View>
+  );
+
+  return (
+    <>
+      <Pressable style={{ flexDirection: 'row', alignItems: 'center', gap: 14, paddingVertical: 10 }} onPress={() => { setAbierto(true); cargar(); }}>
+        <Ionicons name="shield-checkmark-outline" size={24} color={c.texto} />
+        <Text style={[s.blanco, { flex: 1, fontSize: 16 }]}>Panel de administrador</Text>
+        {pendientes > 0 && <Text style={{ color: '#fff', backgroundColor: '#ef4444', borderRadius: 10, paddingHorizontal: 8, overflow: 'hidden' }}>{pendientes}</Text>}
+        <Ionicons name="chevron-forward" size={20} color={c.suave} />
+      </Pressable>
+
+      <Modal visible={abierto} animationType="slide" onRequestClose={() => (elegido ? ver(null) : setAbierto(false))}>
+        <ScrollView style={{ flex: 1, backgroundColor: c.fondo }} contentContainerStyle={{ padding: 20, paddingTop: 52, paddingBottom: 60, gap: 16 }} keyboardShouldPersistTaps="handled">
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+            <Pressable onPress={() => (elegido ? ver(null) : setAbierto(false))} accessibilityLabel="Atrás" style={{ padding: 4 }}>
+              <Ionicons name="arrow-back" size={28} color={c.texto} />
+            </Pressable>
+            <Text style={[s.titulo, { flex: 1 }]}>{elegido ? elegido.nombre : 'Administrador'}</Text>
+          </View>
+
+          {!elegido ? (
+            <>
+              <View style={{ flexDirection: 'row' }}>
+                {['Pendientes', 'Aprobados', 'Rechazados'].map(x => (
+                  <Pressable key={x} onPress={() => setVista(x)} style={{ flex: 1, alignItems: 'center', paddingVertical: 12, borderBottomWidth: 2, borderColor: vista === x ? c.texto : c.borde }}>
+                    <Text style={vista === x ? s.blanco : s.gris}>{x}</Text>
+                  </Pressable>
+                ))}
+              </View>
+              {!visibles.length && <Text style={s.gris}>No hay negocios aquí.</Text>}
+              {visibles.map(n => (
+                <Pressable key={n.id} onPress={() => ver(n)} style={[s.tarjeta, { flexDirection: 'row', alignItems: 'center', gap: 14, padding: 12 }]}>
+                  {n.foto ? (
+                    <Image source={{ uri: n.foto }} style={{ width: 62, height: 62, borderRadius: 14 }} />
+                  ) : (
+                    <Ionicons name="image-outline" size={40} color={c.suave} />
+                  )}
+                  <View style={{ flex: 1, gap: 3 }}>
+                    <Text style={s.nombre}>{n.nombre}</Text>
+                    <Text style={s.gris}>{n.categoria} · {n.servicios.length} {n.servicios.length === 1 ? 'servicio' : 'servicios'}</Text>
+                  </View>
+                  <Ionicons name="chevron-forward" size={20} color={c.suave} />
+                </Pressable>
+              ))}
+            </>
+          ) : (
+            <>
+              <Text style={s.gris}>{elegido.categoria}</Text>
+              {elegido.foto ? <Image source={{ uri: elegido.foto }} style={[s.imagen, { borderRadius: 20 }]} /> : <Text style={s.textoCancelar}>Sin foto principal</Text>}
+
+              <Text style={s.subtitulo}>Contacto</Text>
+              {dato('person-outline', `Responsable: ${elegido.responsable ?? 'falta'}`)}
+              {dato('mail-outline', elegido.correo ?? 'Sin correo')}
+              {dato('call-outline', elegido.telefono ?? 'Sin teléfono')}
+              {dato('location-outline', elegido.direccion ?? 'Sin dirección')}
+              {elegido.lat !== null && elegido.lng !== null ? (
+                <Pressable style={s.chip} onPress={() => Linking.openURL(`https://www.google.com/maps/search/?api=1&query=${elegido.lat},${elegido.lng}`)}>
+                  <Text style={[s.verde, { textAlign: 'center' }]}>Ver ubicación en el mapa</Text>
+                </Pressable>
+              ) : <Text style={s.textoCancelar}>No ha guardado su ubicación</Text>}
+
+              <Text style={s.subtitulo}>Servicios y precios</Text>
+              {!elegido.servicios.length && <Text style={s.textoCancelar}>Sin servicios</Text>}
+              {elegido.servicios.map(x => (
+                <View key={x.id} style={s.opcion}>
+                  <Text style={[s.blanco, { flex: 1 }]}>{x.nombre}</Text>
+                  <Text style={s.blanco}>${x.precio}</Text>
+                </View>
+              ))}
+
+              <Text style={s.subtitulo}>Horario</Text>
+              {dato('time-outline', elegido.horas.map(h => `${h}:00`).join(', ') || 'Sin horas')}
+              {dato('moon-outline', `Descansa: ${elegido.descansos.map(d => DIAS[d]).join(', ') || 'ningún día'}`)}
+
+              <Text style={s.subtitulo}>Fotos de trabajos</Text>
+              {!elegido.fotos.length && <Text style={s.gris}>No ha subido fotos.</Text>}
+              {elegido.fotos.map(f => <Image key={f.id} source={{ uri: f.url }} style={{ width: '100%', aspectRatio: 1, borderRadius: 18 }} />)}
+
+              {!!elegido.motivo && <Text style={s.textoCancelar}>Motivo del rechazo: {elegido.motivo}</Text>}
+              <TextInput style={s.buscador} placeholder="Motivo (solo si rechazas)" placeholderTextColor="#64748b" value={motivo} onChangeText={setMotivo} />
+              {!elegido.aprobado && (
+                <Pressable disabled={ocupado} style={s.boton} onPress={() => revisar(true)}>
+                  <Text style={s.textoBoton}>Aprobar</Text>
+                </Pressable>
+              )}
+              <Pressable disabled={ocupado} style={s.cancelar} onPress={() => revisar(false)}>
+                <Text style={s.textoCancelar}>{elegido.aprobado ? 'Quitar de SERVI' : 'Rechazar'}</Text>
+              </Pressable>
+            </>
+          )}
+        </ScrollView>
+      </Modal>
+    </>
+  );
+}
