@@ -13,6 +13,8 @@ import MiNegocio from '../../MiNegocio';
 import PanelAdmin from '../../PanelAdmin';
 import Registro from '../../Registro';
 import Recuperar from '../../Recuperar';
+import { Calificar, Dueno, Opiniones } from '../../Resenas';
+import Galeria from '../../Galeria';
 import SelectorUbicacion, { Punto } from '../../SelectorUbicacion';
 
 const grupos = [
@@ -86,7 +88,7 @@ type Cita = {
   anticipo: number;
   reembolso: number | null;
   negocios: { nombre: string } | null;
-  resenas: { estrellas: number } | null;
+  resenas: { estrellas: number; comentario: string | null; comentada_en: string | null; editada: boolean } | null;
   servicios: { nombre: string } | null;
 };
 
@@ -102,6 +104,7 @@ export default function Inicio() {
   const [cargando, setCargando] = useState(true);
   const [fallo, setFallo] = useState('');
   const [ocupado, setOcupado] = useState(false);
+  const [verOpiniones, setVerOpiniones] = useState(false);
 
   const [ciudad, setCiudad] = useState('Detectando…');
   const [punto, setPunto] = useState<Punto | null>(null);
@@ -182,7 +185,7 @@ export default function Inicio() {
 
   useEffect(() => {
     if (!usuario) return setTieneNegocio(false);
-    supabase.from('negocios').select('id').eq('dueno', usuario).limit(1)
+    supabase.from('negocios').select('id').eq('dueno', usuario).is('eliminado_en', null).limit(1)
       .then(({ data, error }) => { if (!error) setTieneNegocio(data.length > 0); });
   }, [usuario, pantalla]);
 
@@ -236,6 +239,8 @@ export default function Inicio() {
       .from('negocios')
       .select('id, nombre, categoria, direccion, foto, horas, descansos, lat, lng, fotos_negocio(id, url), resenas(estrellas), servicios(id, nombre, precio, duracion_min)')
       .eq('aprobado', true)
+      .eq('pausado', false)
+      .is('eliminado_en', null)
       .order('nombre');
     setCargando(false);
     if (error) return setFallo(error.message);
@@ -247,7 +252,7 @@ export default function Inicio() {
     if (!usuario) return setCitas([]);
     const { data, error } = await supabase
       .from('citas')
-      .select('id, fecha, estado, anticipo, reembolso, negocios(nombre), servicios(nombre), resenas(estrellas)')
+      .select('id, fecha, estado, anticipo, reembolso, negocios(nombre), servicios(nombre), resenas(estrellas, comentario, comentada_en, editada)')
       .eq('cliente', usuario)
       .order('fecha');
     if (error) return Alert.alert('No se pudieron cargar tus citas', error.message);
@@ -256,11 +261,15 @@ export default function Inicio() {
 
   useEffect(() => {
     cargarUbicacion();
-    cargarNegocios();
     supabase.auth.getSession().then(({ data }) => setSesion(data.session));
     const { data } = supabase.auth.onAuthStateChange((_evento, nueva) => setSesion(nueva));
     return () => data.subscription.unsubscribe();
   }, []);
+
+  // Cada vez que se vuelve al inicio se traen los datos más recientes
+  useEffect(() => {
+    if (pantalla === 'inicio') cargarNegocios();
+  }, [pantalla]);
 
   useEffect(() => {
     if (!usuario) setCitas([]);
@@ -349,13 +358,6 @@ export default function Inicio() {
         },
       },
     ]);
-  }
-
-  async function calificar(cita: Cita, estrellas: number) {
-    const { error } = await supabase.rpc('calificar', { p_cita: cita.id, p_estrellas: estrellas });
-    if (error) return Alert.alert('No se pudo calificar', error.message);
-    cargarCitas();
-    cargarNegocios();
   }
 
   function comoLlegar(n: Negocio) {
@@ -458,6 +460,35 @@ export default function Inicio() {
     setVolverA('inicio');
   }
 
+  // Tarjeta de un negocio, igual en el inicio y en la búsqueda
+  function tarjetaNegocio(n: Negocio, alTocar: () => void) {
+    const a = aspecto(n.categoria);
+    return (
+      <Pressable key={n.id} style={{ gap: 6, marginBottom: 6 }} onPress={alTocar}>
+        {n.foto ? (
+          <Image source={{ uri: n.foto }} style={[s.imagen, { height: 170, borderRadius: 18 }]} />
+        ) : (
+          <View style={[s.foto, { height: 170, borderRadius: 18, backgroundColor: a.color }]}>
+            <MaterialCommunityIcons name={a.icono as any} size={64} color="#fff" />
+          </View>
+        )}
+        <View style={s.fila}>
+          <Text style={[s.nombre, { flex: 1 }]} numberOfLines={1}>{n.nombre}</Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: c.borde, borderRadius: 99, paddingHorizontal: 10, paddingVertical: 5 }}>
+            <Ionicons name="star" size={14} color="#f59e0b" />
+            <Text style={[s.blanco, { fontSize: 13, fontWeight: '700' }]}>
+              {n.resenas.length ? `${(n.resenas.reduce((suma, x) => suma + x.estrellas, 0) / n.resenas.length).toFixed(1)} (${n.resenas.length})` : 'Nuevo'}
+            </Text>
+          </View>
+        </View>
+        <Text style={s.gris}>
+          {n.categoria}
+          {n.servicios.length > 0 && ` · Desde $${Math.min(...n.servicios.map(x => x.precio))} MXN`}
+        </Text>
+      </Pressable>
+    );
+  }
+
   const lista = negocios.filter(n => !filtro || n.categoria === filtro);
   // Duración del servicio elegido y horas de inicio donde cabe completo
   const minutos = negocio?.servicios[servicio]?.duracion_min ?? 60;
@@ -517,7 +548,7 @@ export default function Inicio() {
       <StatusBar style="auto" />
       <ScrollView
         key={pantalla}
-        contentContainerStyle={s.contenido}
+        contentContainerStyle={[s.contenido, pantalla === 'inicio' && { gap: 14 }]}
         keyboardShouldPersistTaps="handled"
         automaticallyAdjustKeyboardInsets
         refreshControl={pantalla === 'inicio' ? <RefreshControl refreshing={cargando} onRefresh={cargarNegocios} /> : undefined}
@@ -532,22 +563,26 @@ export default function Inicio() {
                 <Ionicons name="chevron-down" size={16} color={c.suave} />
               </Pressable>
             </View>
-            <Text style={s.titulo}>Encuentra y reserva{'\n'}en minutos</Text>
-            <TextInput style={s.buscador} placeholder="¿Qué servicio necesitas?"
-              placeholderTextColor="#64748b" value={texto}
-              onChangeText={t => { setTexto(t); setMenu(true); }} onFocus={() => setMenu(true)} />
+            <Text style={[s.titulo, { fontSize: 20, lineHeight: 26 }]}>¿Qué estás buscando?</Text>
+            <View style={[s.buscador, { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 0, paddingHorizontal: 16, borderRadius: 99 }]}>
+              <Ionicons name="search" size={20} color="#64748b" />
+              <TextInput style={{ flex: 1, color: '#0f172a', fontSize: 16, paddingVertical: 12 }} placeholder="Busca un servicio o negocio"
+                placeholderTextColor="#64748b" value={texto}
+                onChangeText={x => { setTexto(x); setMenu(true); }} onFocus={() => setMenu(true)} />
+            </View>
 
             {menu ? (
               <>
                 <Pressable onPress={() => cerrar('')}><Text style={s.verde}>Cerrar y ver todos</Text></Pressable>
-                {!!texto.trim() && negocios
-                  .filter(n => [n.nombre, ...n.servicios.map(x => x.nombre)].some(x => limpiar(x).includes(limpiar(texto.trim()))))
-                  .map(n => (
-                    <Pressable key={n.id} style={s.opcion} onPress={() => { cerrar(''); abrir(n); }}>
-                      <Text style={[s.blanco, { flex: 1 }]}>{n.nombre}</Text>
-                      <Text style={s.gris}>{promedio(n.resenas)}</Text>
-                    </Pressable>
-                  ))}
+                {!!texto.trim() && (() => {
+                  const buscado = limpiar(texto.trim());
+                  const encontrados = negocios.filter(n => [n.nombre, ...n.servicios.map(x => x.nombre)].some(x => limpiar(x).includes(buscado)));
+                  const hayCategoria = grupos.some(g => g.items.split('|').map(separar).some(x => limpiar(x.nombre).includes(buscado)));
+                  if (!encontrados.length) {
+                    return hayCategoria ? null : <Text style={s.gris}>No encontramos resultados para "{texto.trim()}".</Text>;
+                  }
+                  return encontrados.map(n => tarjetaNegocio(n, () => { cerrar(''); abrir(n); }));
+                })()}
                 {grupos.map(g => {
                   const items = g.items.split('|').map(separar)
                     .filter(cat => limpiar(cat.nombre).includes(limpiar(texto)));
@@ -572,50 +607,24 @@ export default function Inicio() {
             ) : (
               <>
                 {negocios.length > 0 && (
-                  <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 14 }}>
-                    {Array.from(new Set(negocios.map(n => n.categoria))).map(categoria => {
-                      const a = aspecto(categoria);
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+                    {['', ...Array.from(new Set(negocios.map(n => n.categoria)))].map(categoria => {
+                      const activa = filtro === categoria;
                       return (
-                        <Pressable key={categoria} style={{ width: 82, alignItems: 'center', gap: 6 }}
-                          onPress={() => cerrar(filtro === categoria ? '' : categoria)}>
-                          <View style={[s.circulo, { width: 58, height: 58, borderRadius: 29, backgroundColor: 'transparent', borderWidth: filtro === categoria ? 2 : 1, borderColor: filtro === categoria ? c.verde : c.borde }]}>
-                            <MaterialCommunityIcons name={a.icono as any} size={24} color={c.verde} />
-                          </View>
-                          <Text style={s.etiqueta} numberOfLines={2}>{categoria}</Text>
+                        <Pressable key={categoria || 'todos'} onPress={() => cerrar(activa ? '' : categoria)}
+                          style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 99, borderWidth: 1,
+                            backgroundColor: activa ? '#2563eb' : c.tarjeta, borderColor: activa ? '#2563eb' : c.borde }}>
+                          <MaterialCommunityIcons name={(categoria ? aspecto(categoria).icono : 'view-grid-outline') as any} size={18} color={activa ? '#fff' : c.verde} />
+                          <Text style={[s.blanco, { fontSize: 14 }, activa && { color: '#fff', fontWeight: '700' }]}>{categoria || 'Todos'}</Text>
                         </Pressable>
                       );
                     })}
                   </ScrollView>
                 )}
-                <View style={s.fila}>
-                  <Text style={s.subtitulo}>{filtro || 'Negocios disponibles'}</Text>
-                  {!!filtro && <Pressable onPress={() => cerrar('')}><Text style={s.verde}>Ver todos</Text></Pressable>}
-                </View>
+                <Text style={[s.subtitulo, { marginTop: 4 }]}>{filtro || 'Negocios disponibles'}</Text>
                 {!!fallo && <Text style={s.textoCancelar}>No se pudo conectar: {fallo}</Text>}
                 {!fallo && !cargando && !lista.length && <Text style={s.gris}>Aún no hay negocios aquí.</Text>}
-                {lista.map(n => {
-                  const a = aspecto(n.categoria);
-                  return (
-                    <Pressable key={n.id} style={s.tarjeta} onPress={() => abrir(n)}>
-                      {n.foto ? (
-                        <Image source={{ uri: n.foto }} style={s.imagen} />
-                      ) : (
-                        <View style={[s.foto, { backgroundColor: a.color }]}>
-                          <MaterialCommunityIcons name={a.icono as any} size={64} color="#fff" />
-                        </View>
-                      )}
-                      <View style={s.info}>
-                        <Text style={s.nombre}>{n.nombre}</Text>
-                        <Text style={s.blanco}>{promedio(n.resenas)}</Text>
-                        <Text style={s.gris}>
-                          {n.categoria}
-                          {n.servicios.length > 0 && ` · Desde $${Math.min(...n.servicios.map(x => x.precio))} MXN`}
-                        </Text>
-                        <View style={s.boton}><Text style={s.textoBoton}>Ver y reservar</Text></View>
-                      </View>
-                    </Pressable>
-                  );
-                })}
+                {lista.map(n => tarjetaNegocio(n, () => abrir(n)))}
               </>
             )}
           </>
@@ -631,19 +640,38 @@ export default function Inicio() {
                 <MaterialCommunityIcons name={aspecto(negocio.categoria).icono as any} size={72} color="#fff" />
               </View>
             )}
-            <Text style={s.titulo}>{negocio.nombre}</Text>
-            <Text style={s.blanco}>{promedio(negocio.resenas)}</Text>
-            <Text style={s.gris}>{negocio.direccion}</Text>
+            <View style={{ gap: 2 }}>
+              <Text style={s.titulo}>{negocio.nombre}</Text>
+              <Text style={s.gris}>{negocio.categoria}</Text>
+            </View>
+
+            <View style={s.tarjeta}>
+              <Pressable onPress={() => setVerOpiniones(true)} style={{ flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14 }}>
+                <View style={{ width: 44, alignItems: 'center' }}>
+                  <Ionicons name="star" size={28} color="#f59e0b" />
+                </View>
+                <View style={{ flex: 1, gap: 2 }}>
+                  <Text style={[s.blanco, { fontWeight: '700' }]}>
+                    {negocio.resenas.length ? `${(negocio.resenas.reduce((t, x) => t + x.estrellas, 0) / negocio.resenas.length).toFixed(1)} de 5` : 'Nuevo'}
+                  </Text>
+                  <Text style={s.gris}>
+                    {negocio.resenas.length === 0 ? 'Sin opiniones todavía' : negocio.resenas.length === 1 ? '1 opinión' : `${negocio.resenas.length} opiniones`}
+                  </Text>
+                </View>
+                <Ionicons name="chevron-forward" size={20} color={c.suave} />
+              </Pressable>
+              <Dueno s={s} c={c} negocio={negocio.id} />
+            </View>
+            <Opiniones s={s} c={c} negocio={negocio.id} visible={verOpiniones} onCerrar={() => setVerOpiniones(false)} />
             {negocio.fotos_negocio.length > 0 && (
               <>
                 <Text style={s.subtitulo}>Nuestros trabajos</Text>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 10 }}>
-                  {negocio.fotos_negocio.map(f => (
-                    <Image key={f.id} source={{ uri: f.url }} style={{ width: 220, height: 220, borderRadius: 18 }} />
-                  ))}
-                </ScrollView>
+                <Galeria key={negocio.id} fotos={negocio.fotos_negocio} />
               </>
             )}
+            <View style={{ height: 1, backgroundColor: c.borde, marginTop: 8 }} />
+            <Text style={s.subtitulo}>Ubicación</Text>
+            {!!negocio.direccion && <Text style={s.gris}>{negocio.direccion}</Text>}
             {negocio.lat !== null && negocio.lng !== null && (
               <View style={s.mapa}>
                 <MapView
@@ -754,21 +782,7 @@ export default function Inicio() {
                     {activa ? 'Confirmada (pago simulado)' : `Cancelada. Reembolso: $${Number(cita.reembolso)}`}
                   </Text>
                   {activa && faltanHoras(fecha) <= 0 && (
-                    cita.resenas ? (
-                      <Text style={s.blanco}>Tu calificación: {cita.resenas.estrellas} de 5</Text>
-                    ) : (
-                      <>
-                        <Text style={s.gris}>¿Cómo te fue? Toca tu calificación:</Text>
-                        <View style={s.horas}>
-                          {[1, 2, 3, 4, 5].map(n => (
-                            <Pressable key={n} style={s.chip} onPress={() => calificar(cita, n)}>
-                              <Ionicons name="star" size={20} color="#f59e0b" accessibilityLabel={`${n} estrellas`} />
-                              <Text style={s.blanco}>{n}</Text>
-                            </Pressable>
-                          ))}
-                        </View>
-                      </>
-                    )
+                    <Calificar s={s} cita={cita.id} fecha={cita.fecha} actual={cita.resenas} onListo={() => { cargarCitas(); cargarNegocios(); }} />
                   )}
                   {activa && faltanHoras(fecha) > 0 && (
                     <Pressable style={s.cancelar} onPress={() => cancelar(cita)}>
@@ -788,6 +802,7 @@ export default function Inicio() {
             s={s}
             c={c}
             onEntrar={() => irAEntrar('negocio')}
+            onEliminado={() => setPantalla('cuenta')}
           />
         )}
 

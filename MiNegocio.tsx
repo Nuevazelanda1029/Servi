@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, Image, Keyboard, Linking, Pressable, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, Image, Keyboard, Linking, Modal, Pressable, ScrollView, Switch, Text, TextInput, View } from 'react-native';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
+import * as Location from 'expo-location';
+import MapView, { Marker } from 'react-native-maps';
 import { supabase } from './supabase';
 import SelectorUbicacion, { Punto } from './SelectorUbicacion';
 
@@ -10,11 +12,14 @@ type Negocio = {
   nombre: string;
   categoria: string;
   aprobado: boolean;
+  pausado: boolean;
   rechazado: boolean;
   motivo: string | null;
   foto: string | null;
   horas: number[];
   descansos: number[];
+  lat: number | null;
+  lng: number | null;
   fotos_negocio: { id: number; url: string }[];
   servicios: { id: number; nombre: string; precio: number; duracion_min: number }[];
 };
@@ -34,6 +39,7 @@ type Props = {
   s: any;
   c: any;
   onEntrar: () => void;
+  onEliminado: () => void;
 };
 
 const limpiar = (t: string) => t.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
@@ -45,7 +51,7 @@ const duracionTexto = (min: number) => {
 };
 const hm = (d: Date) => `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`;
 
-export default function MiNegocio({ usuario, categorias, s, c, onEntrar }: Props) {
+export default function MiNegocio({ usuario, categorias, s, c, onEntrar, onEliminado }: Props) {
   const [cargando, setCargando] = useState(true);
   const [ocupado, setOcupado] = useState(false);
   const [negocio, setNegocio] = useState<Negocio | null>(null);
@@ -66,6 +72,10 @@ export default function MiNegocio({ usuario, categorias, s, c, onEntrar }: Props
 
   const [enMapa, setEnMapa] = useState(false);
   const [punto, setPunto] = useState<Punto | null>(null);
+  // Punto elegido que falta confirmar
+  const [nuevo, setNuevo] = useState<Punto | null>(null);
+  const [nuevaDireccion, setNuevaDireccion] = useState('');
+  const [enRevision, setEnRevision] = useState(false);
 
   // Datos de un servicio
   const [editando, setEditando] = useState<number | null>(null);
@@ -77,8 +87,9 @@ export default function MiNegocio({ usuario, categorias, s, c, onEntrar }: Props
     if (!usuario) return setCargando(false);
     const { data, error } = await supabase
       .from('negocios')
-      .select('id, nombre, categoria, aprobado, rechazado, motivo, foto, horas, descansos, fotos_negocio(id, url), servicios(id, nombre, precio, duracion_min)')
+      .select('id, nombre, categoria, aprobado, pausado, rechazado, motivo, foto, horas, descansos, lat, lng, fotos_negocio(id, url), servicios(id, nombre, precio, duracion_min)')
       .eq('dueno', usuario)
+      .is('eliminado_en', null)
       .limit(1);
     if (error) {
       setFallo(error.message);
@@ -89,6 +100,8 @@ export default function MiNegocio({ usuario, categorias, s, c, onEntrar }: Props
     if (mio) {
       const privado = await supabase.from('negocios_privado').select('responsable').eq('negocio_id', mio.id).maybeSingle();
       if (privado.data) setResponsable(privado.data.responsable);
+      const solicitud = await supabase.from('solicitudes_ubicacion').select('negocio_id').eq('negocio_id', mio.id).maybeSingle();
+      setEnRevision(!!solicitud.data);
       const respuesta = await supabase
         .from('citas')
         .select('id, fecha, fin, estado, cliente_nombre, cliente_telefono, servicios(nombre)')
@@ -116,6 +129,7 @@ export default function MiNegocio({ usuario, categorias, s, c, onEntrar }: Props
     setOcupado(false);
     if (error) return Alert.alert('No se pudo registrar', error.message);
     Keyboard.dismiss();
+    Alert.alert('Negocio enviado', 'Está en revisión. Completa tus fotos, servicios, horarios y ubicación.');
     cargar();
   }
 
@@ -132,18 +146,20 @@ export default function MiNegocio({ usuario, categorias, s, c, onEntrar }: Props
 
   async function guardarDatosNegocio() {
     if (!negocio) return;
-    if (!nombre.trim() || !direccion.trim() || telefono.replace(/\D/g, '').length < 10) {
+    if (!nombre.trim() || (!negocio.aprobado && !direccion.trim()) || telefono.replace(/\D/g, '').length < 10) {
       return Alert.alert('Faltan datos', 'Escribe nombre, dirección y un teléfono de 10 dígitos.');
     }
-    // El nombre de un negocio ya aprobado no se cambia desde aquí
-    const contacto = { direccion: direccion.trim(), telefono: telefono.trim() };
-    const datos = negocio.aprobado ? contacto : { ...contacto, nombre: nombre.trim() };
+    // Ya aprobado, el nombre no se cambia aquí y la dirección se cambia verificando la ubicación
+    const datos = negocio.aprobado
+      ? { telefono: telefono.trim() }
+      : { nombre: nombre.trim(), direccion: direccion.trim(), telefono: telefono.trim() };
     setOcupado(true);
     const { error } = await supabase.from('negocios').update(datos).eq('id', negocio.id);
     setOcupado(false);
     if (error) return Alert.alert('No se pudo guardar', error.message);
     Keyboard.dismiss();
     setEditandoDatos(false);
+    Alert.alert('Datos guardados', negocio.aprobado ? 'Tus clientes ya pueden ver los cambios.' : 'Tu negocio sigue en revisión.');
     cargar();
   }
 
@@ -270,14 +286,47 @@ export default function MiNegocio({ usuario, categorias, s, c, onEntrar }: Props
     setEnMapa(true);
   }
 
-  async function guardarUbicacion(p: Punto) {
-    if (!negocio) return;
+  // Al elegir el punto se propone la dirección, para confirmarla
+  async function elegirPunto(p: Punto) {
     setEnMapa(false);
+    setNuevo(p);
+    setNuevaDireccion('');
+    try {
+      const [l] = await Location.reverseGeocodeAsync({ latitude: p.lat, longitude: p.lng });
+      const texto = [[l?.street, l?.streetNumber].filter(Boolean).join(' '), l?.district].filter(Boolean).join(', ');
+      // No se pisa lo que el dueño ya haya escrito
+      setNuevaDireccion(actual => actual || texto);
+    } catch {}
+  }
+
+  async function confirmarUbicacion() {
+    if (!negocio || !nuevo) return;
+    if (nuevaDireccion.trim().length < 5) return Alert.alert('Revisa', 'Escribe la dirección o una referencia.');
     setOcupado(true);
-    const { error } = await supabase.from('negocios').update({ lat: p.lat, lng: p.lng }).eq('id', negocio.id);
-    setOcupado(false);
-    if (error) return Alert.alert('No se pudo guardar', error.message);
-    Alert.alert('Listo', 'Ubicación guardada.');
+    try {
+      let gps = {};
+      // Un negocio aprobado debe estar en el local para cambiarla
+      if (negocio.aprobado) {
+        const permiso = await Location.requestForegroundPermissionsAsync();
+        if (permiso.status !== 'granted') throw new Error('Activa el permiso de ubicación para verificar que estás en el local.');
+        const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
+        if (pos.mocked) throw new Error('Desactiva las apps de ubicación falsa.');
+        gps = { p_gps_lat: pos.coords.latitude, p_gps_lng: pos.coords.longitude, p_precision: pos.coords.accuracy };
+      }
+      const { data, error } = await supabase.rpc('cambiar_ubicacion', {
+        p_negocio: negocio.id, p_lat: nuevo.lat, p_lng: nuevo.lng, p_direccion: nuevaDireccion.trim(), ...gps,
+      });
+      if (error) throw error;
+      setNuevo(null);
+      Keyboard.dismiss();
+      if (data === 'revision') Alert.alert('Enviado a revisión', 'El administrador revisará el cambio. Mientras tanto se muestra tu ubicación anterior.');
+      else Alert.alert('Ubicación actualizada', 'Tus clientes ya ven el nuevo punto y la nueva dirección.');
+      await cargar();
+    } catch (e: any) {
+      Alert.alert('No se pudo cambiar', e.message);
+    } finally {
+      setOcupado(false);
+    }
   }
 
   function limpiarServicio() {
@@ -311,6 +360,34 @@ export default function MiNegocio({ usuario, categorias, s, c, onEntrar }: Props
     }
     limpiarServicio();
     cargar();
+  }
+
+  async function pausar(valor: boolean) {
+    if (!negocio) return;
+    setOcupado(true);
+    const { error } = await supabase.rpc('pausar_negocio', { p_negocio: negocio.id, p_pausar: valor });
+    setOcupado(false);
+    if (error) return Alert.alert('No se pudo cambiar', error.message);
+    setNegocio({ ...negocio, pausado: valor });
+    Alert.alert(valor ? 'Negocio pausado' : 'Negocio visible',
+      valor ? 'Ya no aparece ni recibe reservaciones nuevas. Tus citas apartadas siguen en pie.' : 'Los clientes ya pueden verte y reservar.');
+  }
+
+  function eliminarNegocio() {
+    if (!negocio) return;
+    const id = negocio.id;
+    Alert.alert('¿Eliminar tu negocio?', 'Esta acción es definitiva y no podrás recuperarlo desde la app. Si solo quieres descansar, mejor páusalo.', [
+      { text: 'Conservar', style: 'cancel' },
+      {
+        text: 'Eliminar', style: 'destructive',
+        onPress: async () => {
+          const { error } = await supabase.rpc('eliminar_negocio', { p_negocio: id });
+          if (error) return Alert.alert('No se pudo eliminar', error.message);
+          Alert.alert('Negocio eliminado', 'Ya no aparece en SERVI.');
+          onEliminado();
+        },
+      },
+    ]);
   }
 
   function cancelarCita(id: number) {
@@ -371,37 +448,72 @@ export default function MiNegocio({ usuario, categorias, s, c, onEntrar }: Props
 
   return (
     <>
-      <Text style={s.titulo}>{negocio.nombre}</Text>
-      <Text style={negocio.rechazado ? s.textoCancelar : s.verde}>
-        {negocio.aprobado ? 'Visible para los clientes' : negocio.rechazado ? `No aprobado: ${negocio.motivo}` : 'En revisión'}
-      </Text>
-
-      {!editandoDatos ? (
-        <Pressable style={s.chip} onPress={abrirDatos}>
-          <Text style={[s.verde, { textAlign: 'center' }]}>Editar datos del negocio</Text>
+      <View style={{ borderRadius: 24, overflow: 'hidden', backgroundColor: c.tarjeta }}>
+        {negocio.foto ? (
+          <Image source={{ uri: negocio.foto }} style={s.imagen} />
+        ) : (
+          <View style={[s.foto, { height: 180 }]}>
+            <Ionicons name="image-outline" size={48} color={c.suave} />
+          </View>
+        )}
+        <Pressable disabled={ocupado} onPress={subirFoto}
+          style={{ position: 'absolute', right: 12, bottom: 12, flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: 'rgba(0,0,0,0.7)', borderRadius: 99, paddingHorizontal: 14, paddingVertical: 9 }}>
+          <Ionicons name={ocupado ? 'hourglass' : 'camera'} size={16} color="#fff" />
+          <Text style={{ color: '#fff', fontWeight: '700', fontSize: 13 }}>{negocio.foto ? 'Cambiar foto' : 'Subir foto'}</Text>
         </Pressable>
-      ) : (
-        <>
-          {!negocio.aprobado && (
-            <TextInput style={s.buscador} placeholder="Nombre del negocio" placeholderTextColor="#64748b" value={nombre} onChangeText={setNombre} />
-          )}
-          <TextInput style={s.buscador} placeholder="Dirección en Tapachula" placeholderTextColor="#64748b" value={direccion} onChangeText={setDireccion} />
-          <TextInput style={s.buscador} placeholder="Teléfono (10 dígitos)" placeholderTextColor="#64748b" value={telefono} onChangeText={setTelefono} keyboardType="phone-pad" />
-          <Pressable disabled={ocupado} style={s.boton} onPress={guardarDatosNegocio}>
-            <Text style={s.textoBoton}>{ocupado ? 'Guardando…' : 'Guardar datos'}</Text>
-          </Pressable>
-          <Pressable style={s.chip} onPress={() => setEditandoDatos(false)}>
-            <Text style={[s.blanco, { textAlign: 'center' }]}>Salir sin cambios</Text>
-          </Pressable>
-        </>
+      </View>
+
+      <View style={{ gap: 8 }}>
+        <Text style={s.titulo}>{negocio.nombre}</Text>
+        <View style={{ alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 6, borderRadius: 99, paddingHorizontal: 12, paddingVertical: 6,
+          backgroundColor: negocio.aprobado ? (negocio.pausado ? '#475569' : '#15803d') : negocio.rechazado ? '#b91c1c' : '#b45309' }}>
+          <Ionicons name={negocio.aprobado ? (negocio.pausado ? 'pause-circle' : 'checkmark-circle') : negocio.rechazado ? 'close-circle' : 'time'} size={16} color="#fff" />
+          <Text style={{ color: '#fff', fontWeight: '700', fontSize: 13 }}>
+            {negocio.aprobado ? (negocio.pausado ? 'Pausado: no apareces' : 'Visible para los clientes') : negocio.rechazado ? 'No aprobado' : 'En revisión'}
+          </Text>
+        </View>
+        {negocio.rechazado && !!negocio.motivo && <Text style={s.textoCancelar}>{negocio.motivo}</Text>}
+      </View>
+
+      {negocio.aprobado && (
+        <View style={[s.tarjeta, { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 16 }]}>
+          <Ionicons name={negocio.pausado ? 'eye-off-outline' : 'eye-outline'} size={24} color={c.verde} />
+          <View style={{ flex: 1, gap: 2 }}>
+            <Text style={[s.blanco, { fontWeight: '700' }]}>Recibir reservaciones</Text>
+            <Text style={s.gris}>Apágalo para ocultar tu negocio un tiempo.</Text>
+          </View>
+          <Switch value={!negocio.pausado} disabled={ocupado} onValueChange={v => pausar(!v)} trackColor={{ true: '#2563eb', false: '#64748b' }} thumbColor="#fff" />
+        </View>
       )}
 
-      {!!negocio.foto && <Image source={{ uri: negocio.foto }} style={[s.imagen, { borderRadius: 24 }]} />}
-      <Pressable disabled={ocupado} style={s.chip} onPress={subirFoto}>
-        <Text style={[s.verde, { textAlign: 'center' }]}>
-          {ocupado ? 'Un momento…' : negocio.foto ? 'Cambiar foto' : 'Subir foto de mi negocio'}
-        </Text>
-      </Pressable>
+      <View style={s.tarjeta}>
+        <Pressable onPress={() => (editandoDatos ? setEditandoDatos(false) : abrirDatos())} style={{ flexDirection: 'row', alignItems: 'center', gap: 12, padding: 16 }}>
+          <Ionicons name="create-outline" size={24} color={c.verde} />
+          <View style={{ flex: 1, gap: 2 }}>
+            <Text style={[s.blanco, { fontWeight: '700' }]}>Editar datos del negocio</Text>
+            <Text style={s.gris}>{negocio.aprobado ? 'Teléfono' : 'Nombre, dirección y teléfono'}</Text>
+          </View>
+          <Ionicons name={editandoDatos ? 'chevron-up' : 'chevron-forward'} size={20} color={c.suave} />
+        </Pressable>
+        {editandoDatos && (
+          <View style={{ gap: 12, padding: 16, borderTopWidth: 1, borderColor: c.borde }}>
+            {!negocio.aprobado && (
+              <TextInput style={s.buscador} placeholder="Nombre del negocio" placeholderTextColor="#64748b" value={nombre} onChangeText={setNombre} />
+            )}
+            {!negocio.aprobado && (
+              <TextInput style={s.buscador} placeholder="Dirección en Tapachula" placeholderTextColor="#64748b" value={direccion} onChangeText={setDireccion} />
+            )}
+            <TextInput style={s.buscador} placeholder="Teléfono (10 dígitos)" placeholderTextColor="#64748b" value={telefono} onChangeText={setTelefono} keyboardType="phone-pad" />
+            <Pressable disabled={ocupado} style={s.boton} onPress={guardarDatosNegocio}>
+              <Text style={s.textoBoton}>{ocupado ? 'Guardando…' : 'Guardar datos'}</Text>
+            </Pressable>
+            <Pressable style={s.chip} onPress={() => setEditandoDatos(false)}>
+              <Text style={[s.blanco, { textAlign: 'center' }]}>Salir sin cambios</Text>
+            </Pressable>
+          </View>
+        )}
+      </View>
+      <Text style={[s.gris, { fontSize: 12 }]}>Como dueño, los clientes ven tu nombre corto y tu foto de perfil. No ven tu correo.</Text>
 
       <Text style={s.subtitulo}>Mis trabajos ({negocio.fotos_negocio.length}/6)</Text>
       {negocio.fotos_negocio.length > 0 && <Text style={s.gris}>Toca una foto para quitarla.</Text>}
@@ -424,12 +536,48 @@ export default function MiNegocio({ usuario, categorias, s, c, onEntrar }: Props
       <Pressable disabled={ocupado} style={s.chip} onPress={guardarResponsable}>
         <Text style={[s.verde, { textAlign: 'center' }]}>Guardar responsable</Text>
       </Pressable>
-      <Text style={s.gris}>Marca dónde está tu negocio. Puedes buscar la dirección o mover el mapa.</Text>
+      <Text style={s.subtitulo}>Ubicación</Text>
+      <Text style={s.gris}>
+        {negocio.aprobado
+          ? 'Para cambiarla debes estar en el local. Puedes hacerlo una vez cada 30 días; otros cambios grandes se revisan.'
+          : 'Marca dónde está tu negocio. Puedes buscar la dirección o mover el mapa.'}
+      </Text>
+      {enRevision && <Text style={s.verde}>Tienes un cambio de ubicación en revisión.</Text>}
+      {negocio.lat !== null && negocio.lng !== null && (
+        <View style={s.mapa}>
+          <MapView
+            key={`${negocio.lat},${negocio.lng}`}
+            style={{ flex: 1 }}
+            initialRegion={{ latitude: negocio.lat, longitude: negocio.lng, latitudeDelta: 0.008, longitudeDelta: 0.008 }}
+            scrollEnabled={false}
+            zoomEnabled={false}
+            rotateEnabled={false}
+            pitchEnabled={false}
+          >
+            <Marker coordinate={{ latitude: negocio.lat, longitude: negocio.lng }} title={negocio.nombre} />
+          </MapView>
+        </View>
+      )}
       <Pressable disabled={ocupado} style={s.chip} onPress={abrirMapa}>
-        <Text style={[s.verde, { textAlign: 'center' }]}>Elegir ubicación en el mapa</Text>
+        <Text style={[s.verde, { textAlign: 'center' }]}>{negocio.lat !== null && negocio.lng !== null ? 'Cambiar ubicación' : 'Elegir ubicación en el mapa'}</Text>
       </Pressable>
+      <Modal visible={!!nuevo} transparent animationType="fade" onRequestClose={() => { if (!ocupado) setNuevo(null); }}>
+        <ScrollView style={{ backgroundColor: 'rgba(0,0,0,0.65)' }} contentContainerStyle={{ flexGrow: 1, justifyContent: 'center', padding: 20 }} keyboardShouldPersistTaps="handled">
+          <View style={[s.tarjeta, s.info]}>
+            <Text style={s.nombre}>Confirma tu ubicación</Text>
+            <Text style={s.gris}>Esta dirección es la que verán tus clientes. Corrígela y agrega referencias.</Text>
+            <TextInput style={s.buscador} placeholder="Dirección y referencias" placeholderTextColor="#64748b" value={nuevaDireccion} onChangeText={setNuevaDireccion} multiline />
+            <Pressable disabled={ocupado} style={s.boton} onPress={confirmarUbicacion}>
+              <Text style={s.textoBoton}>{ocupado ? 'Verificando…' : 'Confirmar ubicación'}</Text>
+            </Pressable>
+            <Pressable disabled={ocupado} style={s.chip} onPress={() => setNuevo(null)}>
+              <Text style={[s.blanco, { textAlign: 'center' }]}>Salir sin cambios</Text>
+            </Pressable>
+          </View>
+        </ScrollView>
+      </Modal>
       <SelectorUbicacion visible={enMapa} titulo="Ubicación de tu negocio" inicial={punto} s={s} c={c}
-        onCerrar={() => setEnMapa(false)} onElegir={guardarUbicacion} />
+        onCerrar={() => setEnMapa(false)} onElegir={elegirPunto} />
 
       <Text style={s.subtitulo}>Mis servicios</Text>
       {!negocio.servicios.length && <Text style={s.gris}>Agrega tu primer servicio.</Text>}
@@ -539,6 +687,11 @@ export default function MiNegocio({ usuario, categorias, s, c, onEntrar }: Props
           </View>
         );
       })}
+
+      <View style={{ height: 1, backgroundColor: c.borde, marginTop: 16 }} />
+      <Pressable style={s.cancelar} onPress={eliminarNegocio}>
+        <Text style={s.textoCancelar}>Eliminar mi negocio</Text>
+      </Pressable>
     </>
   );
 }

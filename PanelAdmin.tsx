@@ -1,7 +1,9 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useEffect, useState } from 'react';
 import { Alert, Image, Linking, Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import MapView, { Marker } from 'react-native-maps';
 import { supabase } from './supabase';
+import Galeria from './Galeria';
 
 type Negocio = {
   id: number;
@@ -23,6 +25,11 @@ type Negocio = {
   fotos: { id: number; url: string }[];
 };
 type Props = { s: any; c: any; onCambio: () => void };
+type Cambio = {
+  negocio_id: number; nombre: string; motivo: string; direccion_actual: string | null; direccion: string;
+  lat_actual: number | null; lng_actual: number | null; lat: number; lng: number;
+};
+const abrirMapa = (lat: number, lng: number) => Linking.openURL(`https://www.google.com/maps/search/?api=1&query=${lat},${lng}`);
 
 const DIAS = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
 const estado = (n: Negocio) => (n.aprobado ? 'Aprobados' : n.rechazado ? 'Rechazados' : 'Pendientes');
@@ -35,6 +42,7 @@ export default function PanelAdmin({ s, c, onCambio }: Props) {
   const [elegido, setElegido] = useState<Negocio | null>(null);
   const [motivo, setMotivo] = useState('');
   const [ocupado, setOcupado] = useState(false);
+  const [cambios, setCambios] = useState<Cambio[]>([]);
 
   async function cargar() {
     const { data: es } = await supabase.rpc('es_admin');
@@ -42,7 +50,12 @@ export default function PanelAdmin({ s, c, onCambio }: Props) {
     if (es !== true) return;
     const { data, error } = await supabase.rpc('admin_negocios');
     if (error) return Alert.alert('No se pudo cargar el panel', error.message);
-    setLista(data as Negocio[]);
+    // Los eliminados por su dueño ya no se muestran
+    const borrados = await supabase.from('negocios').select('id').not('eliminado_en', 'is', null);
+    const ids = new Set((borrados.data ?? []).map(x => x.id));
+    setLista((data as Negocio[]).filter(n => !ids.has(n.id)));
+    const ubicaciones = await supabase.rpc('admin_ubicaciones');
+    if (!ubicaciones.error) setCambios(ubicaciones.data as Cambio[]);
   }
 
   useEffect(() => { cargar(); }, []);
@@ -64,9 +77,18 @@ export default function PanelAdmin({ s, c, onCambio }: Props) {
     onCambio();
   }
 
+  async function revisarUbicacion(id: number, aprobar: boolean) {
+    setOcupado(true);
+    const { error } = await supabase.rpc('admin_ubicacion', { p_negocio: id, p_aprobar: aprobar });
+    setOcupado(false);
+    if (error) return Alert.alert('No se pudo guardar', error.message);
+    cargar();
+    onCambio();
+  }
+
   if (!admin) return null;
 
-  const pendientes = lista.filter(n => estado(n) === 'Pendientes').length;
+  const pendientes = lista.filter(n => estado(n) === 'Pendientes').length + cambios.length;
   const visibles = lista.filter(n => estado(n) === vista);
 
   const dato = (icono: any, texto: string) => (
@@ -96,6 +118,34 @@ export default function PanelAdmin({ s, c, onCambio }: Props) {
 
           {!elegido ? (
             <>
+              {cambios.length > 0 && <Text style={s.subtitulo}>Cambios de ubicación</Text>}
+              {cambios.map(x => (
+                <View key={x.negocio_id} style={[s.tarjeta, s.info]}>
+                  <Text style={s.nombre}>{x.nombre}</Text>
+                  <Text style={s.textoCancelar}>{x.motivo}</Text>
+                  <Text style={s.gris}>Antes: {x.direccion_actual ?? 'sin dirección'}</Text>
+                  {x.lat_actual !== null && x.lng_actual !== null && (
+                    <Pressable onPress={() => abrirMapa(x.lat_actual!, x.lng_actual!)}><Text style={s.verde}>Ver punto anterior</Text></Pressable>
+                  )}
+                  <Text style={s.blanco}>Nueva: {x.direccion}</Text>
+                  <View style={s.mapa}>
+                    <MapView style={{ flex: 1 }} rotateEnabled={false} pitchEnabled={false}
+                      initialRegion={{ latitude: x.lat, longitude: x.lng, latitudeDelta: 0.02, longitudeDelta: 0.02 }}>
+                      {x.lat_actual !== null && x.lng_actual !== null && (
+                        <Marker coordinate={{ latitude: x.lat_actual, longitude: x.lng_actual }} title="Anterior" pinColor="blue" />
+                      )}
+                      <Marker coordinate={{ latitude: x.lat, longitude: x.lng }} title="Nuevo" />
+                    </MapView>
+                  </View>
+                  <Pressable onPress={() => abrirMapa(x.lat, x.lng)}><Text style={s.verde}>Ver punto nuevo</Text></Pressable>
+                  <Pressable disabled={ocupado} style={s.boton} onPress={() => revisarUbicacion(x.negocio_id, true)}>
+                    <Text style={s.textoBoton}>Aprobar cambio</Text>
+                  </Pressable>
+                  <Pressable disabled={ocupado} style={s.cancelar} onPress={() => revisarUbicacion(x.negocio_id, false)}>
+                    <Text style={s.textoCancelar}>Rechazar</Text>
+                  </Pressable>
+                </View>
+              ))}
               <View style={{ flexDirection: 'row' }}>
                 {['Pendientes', 'Aprobados', 'Rechazados'].map(x => (
                   <Pressable key={x} onPress={() => setVista(x)} style={{ flex: 1, alignItems: 'center', paddingVertical: 12, borderBottomWidth: 2, borderColor: vista === x ? c.texto : c.borde }}>
@@ -130,9 +180,17 @@ export default function PanelAdmin({ s, c, onCambio }: Props) {
               {dato('call-outline', elegido.telefono ?? 'Sin teléfono')}
               {dato('location-outline', elegido.direccion ?? 'Sin dirección')}
               {elegido.lat !== null && elegido.lng !== null ? (
-                <Pressable style={s.chip} onPress={() => Linking.openURL(`https://www.google.com/maps/search/?api=1&query=${elegido.lat},${elegido.lng}`)}>
-                  <Text style={[s.verde, { textAlign: 'center' }]}>Ver ubicación en el mapa</Text>
-                </Pressable>
+                <>
+                  <View style={s.mapa}>
+                    <MapView key={elegido.id} style={{ flex: 1 }} scrollEnabled={false} rotateEnabled={false} pitchEnabled={false}
+                      initialRegion={{ latitude: elegido.lat, longitude: elegido.lng, latitudeDelta: 0.008, longitudeDelta: 0.008 }}>
+                      <Marker coordinate={{ latitude: elegido.lat, longitude: elegido.lng }} title={elegido.nombre} />
+                    </MapView>
+                  </View>
+                  <Pressable style={s.chip} onPress={() => abrirMapa(elegido.lat!, elegido.lng!)}>
+                    <Text style={[s.verde, { textAlign: 'center' }]}>Abrir en Google Maps</Text>
+                  </Pressable>
+                </>
               ) : <Text style={s.textoCancelar}>No ha guardado su ubicación</Text>}
 
               <Text style={s.subtitulo}>Servicios y precios</Text>
@@ -150,18 +208,31 @@ export default function PanelAdmin({ s, c, onCambio }: Props) {
 
               <Text style={s.subtitulo}>Fotos de trabajos</Text>
               {!elegido.fotos.length && <Text style={s.gris}>No ha subido fotos.</Text>}
-              {elegido.fotos.map(f => <Image key={f.id} source={{ uri: f.url }} style={{ width: '100%', aspectRatio: 1, borderRadius: 18 }} />)}
+              {elegido.fotos.length > 0 && <Galeria key={elegido.id} fotos={elegido.fotos} />}
 
-              {!!elegido.motivo && <Text style={s.textoCancelar}>Motivo del rechazo: {elegido.motivo}</Text>}
-              <TextInput style={s.buscador} placeholder="Motivo (solo si rechazas)" placeholderTextColor="#64748b" value={motivo} onChangeText={setMotivo} />
-              {!elegido.aprobado && (
-                <Pressable disabled={ocupado} style={s.boton} onPress={() => revisar(true)}>
-                  <Text style={s.textoBoton}>Aprobar</Text>
+              <View style={{ height: 1, backgroundColor: c.borde, marginTop: 20, marginBottom: 8 }} />
+              <View style={[s.tarjeta, s.info]}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                  <Ionicons name="shield-checkmark-outline" size={24} color={c.verde} />
+                  <Text style={[s.nombre, { flex: 1 }]}>{elegido.aprobado ? 'Administrar negocio' : 'Tu decisión'}</Text>
+                </View>
+                <Text style={s.gris}>
+                  {elegido.aprobado
+                    ? 'Si lo quitas, los clientes dejarán de verlo. Escribe el motivo para el dueño.'
+                    : 'Aprueba el negocio o recházalo explicando qué debe corregir.'}
+                </Text>
+                {!!elegido.motivo && <Text style={s.textoCancelar}>Motivo anterior: {elegido.motivo}</Text>}
+                <TextInput style={[s.buscador, { minHeight: 90, textAlignVertical: 'top' }]} placeholder="Motivo para el dueño" placeholderTextColor="#64748b"
+                  value={motivo} onChangeText={setMotivo} multiline />
+                {!elegido.aprobado && (
+                  <Pressable disabled={ocupado} style={s.boton} onPress={() => revisar(true)}>
+                    <Text style={s.textoBoton}>Aprobar</Text>
+                  </Pressable>
+                )}
+                <Pressable disabled={ocupado} style={s.cancelar} onPress={() => revisar(false)}>
+                  <Text style={s.textoCancelar}>{elegido.aprobado ? 'Quitar de SERVI' : 'Rechazar'}</Text>
                 </Pressable>
-              )}
-              <Pressable disabled={ocupado} style={s.cancelar} onPress={() => revisar(false)}>
-                <Text style={s.textoCancelar}>{elegido.aprobado ? 'Quitar de SERVI' : 'Rechazar'}</Text>
-              </Pressable>
+              </View>
             </>
           )}
         </ScrollView>
