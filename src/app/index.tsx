@@ -1,3 +1,4 @@
+import 'expo-sqlite/localStorage/install';
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, BackHandler, Image, Keyboard, Linking, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, useColorScheme, View } from 'react-native';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
