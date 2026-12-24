@@ -738,7 +738,7 @@ export default function MiNegocio({ usuario, categorias, s, c, onEntrar, onElimi
             <Text style={[s.blanco, { fontWeight: '700' }]}>Recibir reservaciones</Text>
             <Text style={s.gris}>Apágalo para ocultar tu negocio un tiempo.</Text>
           </View>
-          <Switch value={!negocio.pausado} disabled={ocupado} onValueChange={v => pausar(!v)} trackColor={{ true: '#2563eb', false: '#64748b' }} thumbColor="#fff" />
+          <Switch value={!negocio.pausado} disabled={ocupado} onValueChange={v => pausar(!v)} trackColor={{ true: '#0a84ff', false: '#64748b' }} thumbColor="#fff" />
         </View>
       )}
 

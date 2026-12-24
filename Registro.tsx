@@ -105,7 +105,7 @@ export default function Registro({ s, c, onCancelar }: Props) {
       </Pressable>
       <View style={{ flexDirection: 'row', gap: 6 }}>
         {PASOS.map((_, i) => (
-          <View key={i} style={{ flex: 1, height: 5, borderRadius: 3, backgroundColor: i <= paso ? '#2563eb' : c.borde }} />
+          <View key={i} style={{ flex: 1, height: 5, borderRadius: 3, backgroundColor: i <= paso ? '#0a84ff' : c.borde }} />
         ))}
       </View>
       <Text style={s.titulo}>{PASOS[paso][0]}</Text>

@@ -13,6 +13,10 @@ const MESES = ['E', 'F', 'M', 'A', 'M', 'J', 'J', 'A', 'S', 'O', 'N', 'D'];
 const OPCIONES: [Periodo, string][] = [['semana', 'Semana'], ['pasada', 'Anterior'], ['mes', 'Mes'], ['anio', 'Año']];
 const TITULOS: Record<Periodo, string> = { semana: 'Esta semana', pasada: 'Semana pasada', mes: 'Este mes', anio: 'Este año' };
 const AZUL = '#0a84ff';
+const ICONOS = {
+  semana: ['today-outline', '#0a84ff'], anterior: ['time-outline', '#6366f1'], mes: ['calendar-outline', '#10b981'],
+  mesanterior: ['calendar-clear-outline', '#f59e0b'], anio: ['stats-chart-outline', '#ec4899'], total: ['wallet-outline', '#64748b'],
+} as const;
 
 const precio = (f: Fila) => Number(f.precio ?? 0);
 const sumar = (lista: Fila[]) => lista.reduce((t, f) => t + precio(f), 0);
@@ -93,12 +97,12 @@ export default function Ganancias({ s, negocio }: { s: any; negocio: number }) {
   const texto = s.titulo.color;
   const suave = s.gris.color;
 
-  function renglon(icono: any, color: string, titulo: string, lista: Fila[], ultimo = false) {
+  function renglon(icono: keyof typeof ICONOS, titulo: string, lista: Fila[], ultimo = false) {
     const listas = lista.filter(terminada);
     return (
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12, borderBottomWidth: ultimo ? 0 : 0.5, borderColor: s.tarjeta.borderColor }}>
-        <View style={{ width: 40, height: 40, borderRadius: 12, backgroundColor: color, alignItems: 'center', justifyContent: 'center' }}>
-          <Ionicons name={icono} size={20} color="#fff" />
+        <View style={{ width: 40, height: 40, borderRadius: 13, backgroundColor: ICONOS[icono][1] + '1F', borderWidth: 1, borderColor: ICONOS[icono][1] + '33', alignItems: 'center', justifyContent: 'center' }}>
+          <Ionicons name={ICONOS[icono][0]} size={20} color={ICONOS[icono][1]} />
         </View>
         <View style={{ flex: 1 }}>
           <Text style={{ color: texto, fontSize: 16, fontWeight: '600' }}>{titulo}</Text>
@@ -157,17 +161,17 @@ export default function Ganancias({ s, negocio }: { s: any; negocio: number }) {
       {/* Resumen */}
       <Text style={s.subtitulo}>Resumen</Text>
       <View style={[...tarjeta, { paddingVertical: 6 }]}>
-        {renglon('today', '#0a84ff', 'Esta semana', entre(rangos.semana))}
-        {renglon('time', '#5e5ce6', 'Semana pasada', entre(rangos.pasada))}
-        {renglon('calendar', '#30b050', 'Este mes', entre(rangos.mes))}
-        {renglon('calendar-outline', '#ff9f0a', 'Mes pasado', entre(rangos.mesPasado))}
-        {renglon('stats-chart', '#ff375f', 'Este año', entre(rangos.anio))}
-        {renglon('wallet', '#8e8e93', 'Desde el inicio', filas, true)}
+        {renglon('semana', 'Esta semana', entre(rangos.semana))}
+        {renglon('anterior', 'Semana pasada', entre(rangos.pasada))}
+        {renglon('mes', 'Este mes', entre(rangos.mes))}
+        {renglon('mesanterior', 'Mes pasado', entre(rangos.mesPasado))}
+        {renglon('anio', 'Este año', entre(rangos.anio))}
+        {renglon('total', 'Desde el inicio', filas, true)}
       </View>
 
       {mejor && (
         <View style={[...tarjeta, { flexDirection: 'row', alignItems: 'center', gap: 12 }]}>
-          <Ionicons name="trophy" size={28} color="#ff9f0a" />
+          <Ionicons name="trophy-outline" size={26} color="#f59e0b" />
           <View style={{ flex: 1 }}>
             <Text style={{ color: suave, fontSize: 13 }}>Tu mejor mes</Text>
             <Text style={{ color: texto, fontSize: 16, fontWeight: '600' }}>{new Date(Number(mejor[0])).toLocaleDateString('es-MX', { month: 'long', year: 'numeric' })}</Text>

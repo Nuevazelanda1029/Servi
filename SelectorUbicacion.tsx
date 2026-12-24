@@ -97,7 +97,7 @@ export default function SelectorUbicacion({ visible, titulo, inicial, s, c, onCe
           <MapView ref={mapa} style={{ flex: 1 }} initialRegion={region(inicial ?? TAPACHULA)}
             onRegionChangeComplete={(r: any) => setCentro({ lat: r.latitude, lng: r.longitude })} />
           <View pointerEvents="none" style={{ position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, alignItems: 'center', justifyContent: 'center' }}>
-            <Ionicons name="location" size={44} color="#2563eb" style={{ marginBottom: 40 }} />
+            <Ionicons name="location" size={44} color="#0a84ff" style={{ marginBottom: 40 }} />
           </View>
         </View>
 

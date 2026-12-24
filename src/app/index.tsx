@@ -1,9 +1,10 @@
 import 'expo-sqlite/localStorage/install';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useRef } from 'react';
 import { ActivityIndicator, Alert, BackHandler, Image, Keyboard, Linking, Pressable, RefreshControl, ScrollView, Share, StyleSheet, Text, TextInput, useColorScheme, View } from 'react-native';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { StatusBar } from 'expo-status-bar';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { BlurTargetView, BlurView } from 'expo-blur';
 import * as Location from 'expo-location';
 import * as ImagePicker from 'expo-image-picker';
 import MapView, { Marker } from 'react-native-maps';
@@ -22,23 +23,24 @@ import { programarRecordatorios } from '../../Recordatorios';
 import { olvidarAvisos, registrarAvisos } from '../../Avisos';
 import EliminarCuenta from '../../EliminarCuenta';
 import Legal from '../../Legal';
+import Accesos from '../../Accesos';
 import * as Notifications from 'expo-notifications';
 import Constants from 'expo-constants';
 import SelectorUbicacion, { Punto } from '../../SelectorUbicacion';
 
 const grupos = [
-  { nombre: 'Salud', color: '#0e7490', items: 'stethoscope Médicos|tooth-outline Dentistas|baby-face-outline Pediatras|human-pregnant Ginecólogos|heart-pulse Cardiólogos|face-man-outline Dermatólogos|bone Traumatólogos|brain Psicólogos|food-apple Nutriólogos|arm-flex Fisioterapeutas|eye-outline Oftalmólogos|glasses Ópticas|flask-outline Laboratorios|needle Enfermería|pill Farmacias|paw Veterinarios' },
-  { nombre: 'Belleza y bienestar', color: '#be185d', items: 'content-cut Barberías|hair-dryer Salones de belleza|hand-back-right-outline Uñas|spa-outline Estéticas|lipstick Maquillaje|eye Pestañas y cejas|spa Spa y masajes|draw Tatuajes|dumbbell Gimnasios|run Entrenadores|yoga Yoga' },
-  { nombre: 'Hogar y reparación', color: '#b45309', items: 'water-pump Plomeros|flash Electricistas|hand-saw Carpinteros|format-paint Pintores|wall Albañiles|anvil Herreros|key-variant Cerrajeros|air-conditioner Aire acondicionado|window-closed-variant Vidrieros|sofa Tapiceros|umbrella Impermeabilización|flower Jardinería|bug Fumigación|broom Limpieza|washing-machine Lavandería|truck Mudanzas|pool Albercas|solar-power Paneles solares' },
-  { nombre: 'Autos y motos', color: '#475569', items: 'wrench Mecánicos|tire Talacheros|car Hojalatería y pintura|car-battery Autoeléctricos|car-wash Lavado de autos|tow-truck Grúas|motorbike Talleres de motos|bicycle Talleres de bicicletas' },
-  { nombre: 'Tecnología', color: '#4338ca', items: 'cellphone Reparación de celulares|laptop Computadoras|television Electrodomésticos|cctv Cámaras de seguridad|wifi Internet y redes' },
-  { nombre: 'Eventos y creativos', color: '#7e22ce', items: 'camera Fotógrafos|video Video|music Música y DJ|silverware-fork-knife Banquetes|cake-variant Repostería|table-chair Renta de mobiliario|balloon Decoración|party-popper Animadores|flower-tulip Florerías|printer Imprentas|palette Diseño gráfico' },
-  { nombre: 'Profesionales y más', color: '#0369a1', items: 'scale-balance Abogados|calculator Contadores|file-document-outline Gestores|ruler-square Arquitectos|account-hard-hat Ingenieros|home-city Inmobiliarias|book-open-variant Clases particulares|translate Idiomas|baby-bottle-outline Niñeras|human-cane Cuidado de adultos|tshirt-crew Costureras|shoe-formal Zapateros|dog Estética de mascotas' },
+  { nombre: 'Salud', color: '#06b6d4', items: 'stethoscope Médicos|tooth-outline Dentistas|baby-face-outline Pediatras|human-pregnant Ginecólogos|heart-pulse Cardiólogos|face-man-outline Dermatólogos|bone Traumatólogos|brain Psicólogos|food-apple Nutriólogos|arm-flex Fisioterapeutas|eye-outline Oftalmólogos|glasses Ópticas|flask-outline Laboratorios|needle Enfermería|pill Farmacias|paw Veterinarios' },
+  { nombre: 'Belleza y bienestar', color: '#ec4899', items: 'content-cut Barberías|hair-dryer Salones de belleza|hand-back-right-outline Uñas|spa-outline Estéticas|lipstick Maquillaje|eye Pestañas y cejas|spa Spa y masajes|draw Tatuajes|dumbbell Gimnasios|run Entrenadores|yoga Yoga' },
+  { nombre: 'Hogar y reparación', color: '#f97316', items: 'water-pump Plomeros|flash Electricistas|hand-saw Carpinteros|format-paint Pintores|wall Albañiles|anvil Herreros|key-variant Cerrajeros|air-conditioner Aire acondicionado|window-closed-variant Vidrieros|sofa Tapiceros|umbrella Impermeabilización|flower Jardinería|bug Fumigación|broom Limpieza|washing-machine Lavandería|truck Mudanzas|pool Albercas|solar-power Paneles solares' },
+  { nombre: 'Autos y motos', color: '#64748b', items: 'wrench Mecánicos|tire Talacheros|car Hojalatería y pintura|car-battery Autoeléctricos|car-wash Lavado de autos|tow-truck Grúas|motorbike Talleres de motos|bicycle Talleres de bicicletas' },
+  { nombre: 'Tecnología', color: '#6366f1', items: 'cellphone Reparación de celulares|laptop Computadoras|television Electrodomésticos|cctv Cámaras de seguridad|wifi Internet y redes' },
+  { nombre: 'Eventos y creativos', color: '#a855f7', items: 'camera Fotógrafos|video Video|music Música y DJ|silverware-fork-knife Banquetes|cake-variant Repostería|table-chair Renta de mobiliario|balloon Decoración|party-popper Animadores|flower-tulip Florerías|printer Imprentas|palette Diseño gráfico' },
+  { nombre: 'Profesionales y más', color: '#0ea5e9', items: 'scale-balance Abogados|calculator Contadores|file-document-outline Gestores|ruler-square Arquitectos|account-hard-hat Ingenieros|home-city Inmobiliarias|book-open-variant Clases particulares|translate Idiomas|baby-bottle-outline Niñeras|human-cane Cuidado de adultos|tshirt-crew Costureras|shoe-formal Zapateros|dog Estética de mascotas' },
 ];
 
 // Colores para modo claro y modo oscuro
 const temas = {
-  claro: { fondo: '#eef2f7', tarjeta: '#ffffff', borde: '#e2e8f0', texto: '#0f172a', suave: '#475569', verde: '#1d4ed8', aviso: '#fef3c7', avisoTexto: '#713f12', rojo: '#b91c1c' },
+  claro: { fondo: '#eef2f7', tarjeta: '#ffffff', borde: '#e2e8f0', texto: '#0f172a', suave: '#475569', verde: '#0071e3', aviso: '#fef3c7', avisoTexto: '#713f12', rojo: '#b91c1c' },
   oscuro: { fondo: '#0b1120', tarjeta: '#1e293b', borde: '#334155', texto: '#ffffff', suave: '#cbd5e1', verde: '#60a5fa', aviso: '#422006', avisoTexto: '#fef3c7', rojo: '#fca5a5' },
 };
 
@@ -183,6 +185,9 @@ export default function Inicio() {
   const [claveNueva, setClaveNueva] = useState('');
 
   const usuario = sesion?.user.id;
+  const margenes = useSafeAreaInsets();
+  // Lo que se desenfoca detrás de la barra
+  const detrasDeBarra = useRef<View | null>(null);
 
   // Al tocar un recordatorio se abre "Mis citas"
   const aviso = Notifications.useLastNotificationResponse();
@@ -603,39 +608,44 @@ export default function Inicio() {
   function tarjetaNegocio(n: Negocio, alTocar: () => void) {
     const a = aspecto(n.categoria);
     const km = punto ? distanciaKm(punto, n) : null;
-    const nota = n.resenas.length
-      ? `${(n.resenas.reduce((suma, x) => suma + x.estrellas, 0) / n.resenas.length).toFixed(1)} (${n.resenas.length})`
-      : 'Nuevo';
+    const promedio = n.resenas.length ? (n.resenas.reduce((suma, x) => suma + x.estrellas, 0) / n.resenas.length).toFixed(1) : null;
+    const etiqueta = n.tipo === 'domicilio' ? 'A domicilio' : n.tipo === 'casa' ? 'Independiente' : !promedio ? 'Nuevo' : null;
     return (
-      <Pressable key={n.id} style={({ pressed }) => [s.negocio, pressed && { transform: [{ scale: 0.98 }] }]} onPress={alTocar}>
+      <Pressable key={n.id} style={({ pressed }) => [s.negocio, pressed && { transform: [{ scale: 0.97 }] }]} onPress={alTocar}>
         <View>
           {n.foto ? (
-            <Image source={{ uri: n.foto }} style={s.portada} />
+            <Image source={{ uri: n.foto }} style={s.portada2} />
           ) : (
-            <View style={[s.portada, { alignItems: 'center', justifyContent: 'center', backgroundColor: a.color }]}>
-              <MaterialCommunityIcons name={a.icono as any} size={64} color="#fff" />
+            <View style={[s.portada2, { alignItems: 'center', justifyContent: 'center', backgroundColor: a.color }]}>
+              <MaterialCommunityIcons name={a.icono as any} size={48} color="#fff" />
             </View>
           )}
-          <Pressable style={s.corazon} onPress={() => alternarFavorito(n.id)}
-            accessibilityLabel={favoritos.includes(n.id) ? 'Quitar de favoritos' : 'Guardar en favoritos'}>
-            <Ionicons name={favoritos.includes(n.id) ? 'heart' : 'heart-outline'} size={22} color="#dc2626" />
-          </Pressable>
+          {!!etiqueta && (
+            <View style={{ position: 'absolute', left: 0, top: 10, backgroundColor: '#0a84ff', paddingHorizontal: 9, paddingVertical: 4, borderTopRightRadius: 10, borderBottomRightRadius: 10 }}>
+              <Text style={{ color: '#fff', fontSize: 11, fontWeight: '700' }}>{etiqueta}</Text>
+            </View>
+          )}
         </View>
-        <View style={{ padding: 14, gap: 6 }}>
-          <View style={s.fila}>
-            <Text style={[s.nombre, { flex: 1 }]} numberOfLines={1}>{n.nombre}</Text>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-              <Ionicons name="star" size={16} color="#f59e0b" />
-              <Text style={[s.blanco, { fontWeight: '700' }]}>{nota}</Text>
-            </View>
+        <View style={{ padding: 10, gap: 3 }}>
+          <Text style={{ color: c.texto, fontSize: 15, fontWeight: '800' }} numberOfLines={1}>{n.nombre}</Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+            <Ionicons name="star" size={13} color="#f59e0b" />
+            <Text style={{ color: c.suave, fontSize: 12, flex: 1 }} numberOfLines={1}>
+              {promedio ? `${promedio} (${n.resenas.length})` : 'Nuevo'}{km !== null && ` · ${distanciaTexto(km)}`}
+            </Text>
           </View>
-          <Text style={s.gris}>
-            {n.categoria}{n.tipo === 'domicilio' ? ' · A domicilio' : n.tipo === 'casa' ? ' · Independiente' : ''}
-            {km !== null && ` · A ${distanciaTexto(km)}`}
-          </Text>
-          {n.servicios.length > 0 && (
-            <Text style={s.verde}>Desde ${Math.min(...n.servicios.map(x => x.precio))} MXN</Text>
-          )}
+          {n.servicios.length > 0 && (() => {
+            // El servicio más barato, con lo que dura
+            const barato = [...n.servicios].sort((x, y) => x.precio - y.precio)[0];
+            return (
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                <MaterialCommunityIcons name={a.icono as any} size={14} color={c.verde} />
+                <Text style={{ color: c.verde, fontSize: 13, fontWeight: '800', flex: 1 }} numberOfLines={1}>
+                  ${barato.precio} MXN<Text style={{ color: c.suave, fontWeight: '500' }}> · {duracionTexto(barato.duracion_min)}</Text>
+                </Text>
+              </View>
+            );
+          })()}
         </View>
       </Pressable>
     );
@@ -737,11 +747,11 @@ export default function Inicio() {
     return (
       <View style={{ flex: 1, backgroundColor: c.fondo, overflow: 'hidden' }}>
         <StatusBar style="auto" />
-        <View style={{ position: 'absolute', top: -130, right: -90, width: 340, height: 340, borderRadius: 170, backgroundColor: '#2563eb', opacity: 0.18 }} />
-        <View style={{ position: 'absolute', bottom: -150, left: -110, width: 360, height: 360, borderRadius: 180, backgroundColor: '#2563eb', opacity: 0.16 }} />
+        <View style={{ position: 'absolute', top: -130, right: -90, width: 340, height: 340, borderRadius: 170, backgroundColor: '#0a84ff', opacity: 0.18 }} />
+        <View style={{ position: 'absolute', bottom: -150, left: -110, width: 360, height: 360, borderRadius: 180, backgroundColor: '#0a84ff', opacity: 0.16 }} />
         <ScrollView contentContainerStyle={{ flexGrow: 1, justifyContent: 'center', padding: 24, gap: 16 }}>
           <View style={{ alignItems: 'center', gap: 10, marginBottom: 20 }}>
-            <View style={{ width: 88, height: 88, borderRadius: 28, backgroundColor: '#2563eb', alignItems: 'center', justifyContent: 'center', transform: [{ rotate: '-6deg' }] }}>
+            <View style={{ width: 88, height: 88, borderRadius: 28, backgroundColor: '#0a84ff', alignItems: 'center', justifyContent: 'center', transform: [{ rotate: '-6deg' }] }}>
               <Ionicons name="calendar" size={44} color="#ffffff" />
             </View>
             <Text style={[s.titulo, { fontSize: 44, letterSpacing: 4 }]}>SERVI</Text>
@@ -776,8 +786,9 @@ export default function Inicio() {
   }
 
   return (
-    <SafeAreaView style={s.fondo}>
+    <SafeAreaView style={s.fondo} edges={['top', 'left', 'right']}>
       <StatusBar style="auto" />
+      <BlurTargetView ref={detrasDeBarra} style={s.fondo}>
       <ScrollView
         key={pantalla}
         contentContainerStyle={[s.contenido, pantalla === 'inicio' && { gap: 14 }]}
@@ -795,10 +806,17 @@ export default function Inicio() {
                 <Ionicons name="chevron-down" size={16} color={c.suave} />
               </Pressable>
             </View>
-            <Text style={[s.titulo, { fontSize: 20, lineHeight: 26 }]}>¿Qué estás buscando?</Text>
+            {!menu && (
+              <Accesos s={s} c={c} nombre={sesion?.user.user_metadata?.nombre}
+                onServicios={() => setMenu(true)}
+                onCitas={() => setPantalla('citas')}
+                onFavoritos={() => { setSoloFavoritos(true); setFiltro(''); }}
+                onCercanos={() => { setSoloFavoritos(false); setOrden('cerca'); }}
+                onNegocio={() => setPantalla('negocio')} />
+            )}
             <View style={[s.buscador, { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 0, paddingHorizontal: 16, borderRadius: 99 }]}>
               <Ionicons name="search" size={20} color="#64748b" />
-              <TextInput style={{ flex: 1, color: '#0f172a', fontSize: 16, paddingVertical: 12 }} placeholder="Busca un servicio o negocio"
+              <TextInput style={{ flex: 1, color: '#0f172a', fontSize: 16, paddingVertical: 12 }} placeholder="¿Qué servicio necesitas?"
                 placeholderTextColor="#64748b" value={texto}
                 onChangeText={x => { setTexto(x); setMenu(true); }} onFocus={() => setMenu(true)} />
             </View>
@@ -813,7 +831,7 @@ export default function Inicio() {
                   if (!encontrados.length) {
                     return hayCategoria ? null : <Text style={s.gris}>No encontramos resultados para "{texto.trim()}".</Text>;
                   }
-                  return encontrados.sort(porCercania).map(n => tarjetaNegocio(n, () => { cerrar(''); abrir(n); }));
+                  return <View style={s.cuadricula}>{encontrados.sort(porCercania).map(n => tarjetaNegocio(n, () => { cerrar(''); abrir(n); }))}</View>;
                 })()}
                 {grupos.map(g => {
                   const items = g.items.split('|').map(separar)
@@ -825,8 +843,8 @@ export default function Inicio() {
                       <View style={s.rejilla}>
                         {items.map(cat => (
                           <Pressable key={cat.nombre} style={s.celda} onPress={() => cerrar(cat.nombre)}>
-                            <View style={[s.circulo, { backgroundColor: g.color }]}>
-                              <MaterialCommunityIcons name={cat.icono as any} size={28} color="#fff" />
+                            <View style={[s.circulo, { backgroundColor: g.color + '1F', borderWidth: 1, borderColor: g.color + '33' }]}>
+                              <MaterialCommunityIcons name={cat.icono as any} size={30} color={g.color} />
                             </View>
                             <Text style={s.etiqueta}>{cat.nombre}</Text>
                           </Pressable>
@@ -845,7 +863,7 @@ export default function Inicio() {
                       return (
                         <Pressable key={categoria || 'todos'} onPress={() => cerrar(activa ? '' : categoria)}
                           style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 99, borderWidth: 1,
-                            backgroundColor: activa ? '#2563eb' : c.tarjeta, borderColor: activa ? '#2563eb' : c.borde }}>
+                            backgroundColor: activa ? '#0a84ff' : c.tarjeta, borderColor: activa ? '#0a84ff' : c.borde }}>
                           <MaterialCommunityIcons name={(categoria ? aspecto(categoria).icono : 'view-grid-outline') as any} size={18} color={activa ? '#fff' : c.verde} />
                           <Text style={[s.blanco, { fontSize: 14 }, activa && { color: '#fff', fontWeight: '700' }]}>{categoria || 'Todos'}</Text>
                         </Pressable>
@@ -868,7 +886,7 @@ export default function Inicio() {
                 </ScrollView>
                 {!!fallo && <Text style={s.textoCancelar}>No se pudo conectar: {fallo}</Text>}
                 {!fallo && !cargando && !lista.length && <Text style={s.gris}>{soloFavoritos ? 'No hay favoritos para mostrar.' : 'Aún no hay negocios aquí.'}</Text>}
-                {lista.map(n => tarjetaNegocio(n, () => abrir(n)))}
+                <View style={s.cuadricula}>{lista.map(n => tarjetaNegocio(n, () => abrir(n)))}</View>
               </>
             )}
           </>
@@ -1168,11 +1186,11 @@ export default function Inicio() {
                         {sesion.user.user_metadata?.avatar ? (
                           <Image source={{ uri: sesion.user.user_metadata.avatar }} style={{ width: 90, height: 90, borderRadius: 45 }} />
                         ) : (
-                          <View style={{ width: 90, height: 90, borderRadius: 45, backgroundColor: '#2563eb', alignItems: 'center', justifyContent: 'center' }}>
+                          <View style={{ width: 90, height: 90, borderRadius: 45, backgroundColor: '#0a84ff', alignItems: 'center', justifyContent: 'center' }}>
                             <Text style={s.inicial}>{String(sesion.user.user_metadata?.nombre).charAt(0).toUpperCase()}</Text>
                           </View>
                         )}
-                        <View style={{ position: 'absolute', right: 0, bottom: 0, backgroundColor: '#2563eb', borderRadius: 14, padding: 5, borderWidth: 2, borderColor: c.fondo }}>
+                        <View style={{ position: 'absolute', right: 0, bottom: 0, backgroundColor: '#0a84ff', borderRadius: 14, padding: 5, borderWidth: 2, borderColor: c.fondo }}>
                           <Ionicons name={ocupado ? 'hourglass' : 'add'} size={16} color="#fff" />
                         </View>
                       </Pressable>
@@ -1233,10 +1251,10 @@ export default function Inicio() {
                 <Registro s={s} c={c} onCancelar={() => setRegistrando(false)} />
               ) : (
                 <>
-                  <View style={{ backgroundColor: '#1e3a8a', borderRadius: 30, padding: 26, gap: 10, overflow: 'hidden' }}>
+                  <View style={{ backgroundColor: '#0060c7', borderRadius: 30, padding: 26, gap: 10, overflow: 'hidden' }}>
                     <View style={{ position: 'absolute', top: -50, right: -30, width: 170, height: 170, borderRadius: 85, borderWidth: 26, borderColor: '#60a5fa', opacity: 0.3 }} />
                     <View style={{ width: 56, height: 56, borderRadius: 18, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center' }}>
-                      <Ionicons name="calendar" size={28} color="#1e3a8a" />
+                      <Ionicons name="calendar" size={28} color="#0060c7" />
                     </View>
                     <Text style={{ color: '#fff', fontSize: 28, fontWeight: '800' }}>Qué bueno verte</Text>
                     <Text style={{ color: '#dbeafe' }}>Inicia sesión para reservar y ver tus citas.</Text>
@@ -1276,23 +1294,26 @@ export default function Inicio() {
           </>
         )}
       </ScrollView>
+      </BlurTargetView>
 
       <SelectorUbicacion visible={eligiendo} titulo="¿Dónde estás?" inicial={punto} s={s} c={c}
         onCerrar={() => setEligiendo(false)} onElegir={elegirUbicacion} />
 
-      <View style={s.barra}>
+      <View style={[s.barra, { bottom: margenes.bottom + 10 }]}>
+        <BlurView blurTarget={detrasDeBarra} blurMethod="dimezisBlurViewSdk31Plus" intensity={45}
+          tint={c.texto === '#ffffff' ? 'dark' : 'light'} style={s.cristal}>
         {([['inicio', 'Buscar', 'home'], ['citas', 'Mis citas', 'calendar'], ['negocio', 'Mi negocio', 'storefront'], ['cuenta', 'Cuenta', 'person-circle']] as const).filter(([id]) => id !== 'negocio' || tieneNegocio).map(([id, nombre, icono]) => {
           const activo = pantalla === id || (id === 'inicio' && pantalla === 'perfil');
           const avatar = id === 'cuenta' ? sesion?.user.user_metadata?.avatar : null;
           const pendientes = id === 'citas' ? proximas.length + avisos.length : id === 'negocio' ? porAtender : 0;
           return (
             <Pressable key={id} accessibilityLabel={nombre} accessibilityState={{ selected: activo }}
-              style={{ flex: 1, alignItems: 'center', paddingVertical: 8 }} onPress={() => { setVolverA('inicio'); setPantalla(id); }}>
-              <View style={{ paddingHorizontal: 18, paddingVertical: 8 }}>
+              style={{ flex: 1, alignItems: 'center', paddingVertical: 4 }} onPress={() => { setVolverA('inicio'); setPantalla(id); }}>
+              <View style={{ paddingHorizontal: 16, paddingVertical: 9 }}>
                 {avatar ? (
-                  <Image source={{ uri: avatar }} style={{ width: 23, height: 23, borderRadius: 12, borderWidth: activo ? 2 : 0, borderColor: c.texto }} />
+                  <Image source={{ uri: avatar }} style={{ width: 27, height: 27, borderRadius: 14, borderWidth: activo ? 2 : 0, borderColor: c.verde }} />
                 ) : (
-                  <Ionicons name={activo ? icono : `${icono}-outline`} size={23} color={activo ? c.texto : c.suave} />
+                  <Ionicons name={activo ? icono : `${icono}-outline`} size={26} color={activo ? c.verde : c.suave} />
                 )}
                 {pendientes > 0 && (
                   <View style={{ position: 'absolute', top: 2, right: 6, minWidth: 18, height: 18, borderRadius: 9, backgroundColor: '#ef4444', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4 }}>
@@ -1303,6 +1324,7 @@ export default function Inicio() {
             </Pressable>
           );
         })}
+        </BlurView>
       </View>
     </SafeAreaView>
   );
@@ -1310,7 +1332,7 @@ export default function Inicio() {
 
 const crearEstilos = (c: typeof temas.claro) => StyleSheet.create({
   fondo: { flex: 1, backgroundColor: c.fondo },
-  contenido: { padding: 20, gap: 22, paddingBottom: 48 },
+  contenido: { padding: 20, gap: 22, paddingBottom: 115 },
   fila: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10 },
   logo: { color: c.verde, fontSize: 22, fontWeight: '900', letterSpacing: 2 },
   ciudad: { backgroundColor: c.tarjeta, borderWidth: 1, borderColor: c.borde, borderRadius: 99, paddingHorizontal: 14, paddingVertical: 10 },
@@ -1329,26 +1351,30 @@ const crearEstilos = (c: typeof temas.claro) => StyleSheet.create({
   imagen: { width: '100%', height: 180 },
   info: { padding: 18, gap: 12 },
   cabecera: { alignItems: 'center', gap: 6 },
-  avatar: { width: 96, height: 96, borderRadius: 48, backgroundColor: '#2563eb', alignItems: 'center', justifyContent: 'center', marginBottom: 8 },
+  avatar: { width: 96, height: 96, borderRadius: 48, backgroundColor: '#0a84ff', alignItems: 'center', justifyContent: 'center', marginBottom: 8 },
   inicial: { color: '#ffffff', fontSize: 40, fontWeight: '800' },
   renglon: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 18, borderBottomWidth: 1, borderColor: c.borde },
   mapa: { height: 220, borderRadius: 24, overflow: 'hidden' },
   nombre: { color: c.texto, fontSize: 19, fontWeight: '700' },
-  negocio: { backgroundColor: c.tarjeta, borderRadius: 22, borderWidth: 1, borderColor: c.borde, marginBottom: 6,
-    elevation: 6, shadowColor: '#0f172a', shadowOpacity: 0.15, shadowRadius: 12, shadowOffset: { width: 0, height: 6 } },
+  cuadricula: { marginHorizontal: -10, flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', rowGap: 14 },
+  negocio: { width: '49%', backgroundColor: c.tarjeta, borderRadius: 18, borderWidth: 1, borderColor: c.borde,
+    elevation: 2, shadowColor: '#0f172a', shadowOpacity: 0.08, shadowRadius: 8, shadowOffset: { width: 0, height: 3 } },
+  portada2: { width: '100%', aspectRatio: 1, borderTopLeftRadius: 17, borderTopRightRadius: 17 },
   portada: { width: '100%', height: 170, borderTopLeftRadius: 21, borderTopRightRadius: 21 },
-  corazon: { position: 'absolute', top: 10, right: 10, width: 40, height: 40, borderRadius: 20, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center' },
-  boton: { backgroundColor: '#2563eb', borderRadius: 14, padding: 16, alignItems: 'center' },
+  corazon: { position: 'absolute', top: 8, right: 8, width: 32, height: 32, borderRadius: 16, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center' },
+  boton: { backgroundColor: '#0a84ff', borderRadius: 14, padding: 16, alignItems: 'center' },
   textoBoton: { color: '#ffffff', fontWeight: '700', fontSize: 16 },
   opcion: { flexDirection: 'row', justifyContent: 'space-between', backgroundColor: c.tarjeta, borderRadius: 14, padding: 16, borderWidth: 2, borderColor: c.borde },
   chip: { backgroundColor: c.tarjeta, borderRadius: 12, padding: 14, borderWidth: 2, borderColor: c.borde },
-  elegida: { borderColor: '#2563eb' },
+  elegida: { borderColor: '#0a84ff' },
   horas: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   aviso: { backgroundColor: c.aviso, borderRadius: 16, padding: 16, gap: 8 },
   avisoTitulo: { color: c.avisoTexto, fontWeight: '700', fontSize: 14 },
   avisoTexto: { color: c.avisoTexto, fontSize: 14, lineHeight: 20 },
   cancelar: { borderWidth: 2, borderColor: c.rojo, borderRadius: 12, padding: 12, alignItems: 'center' },
   textoCancelar: { color: c.rojo, fontWeight: '700' },
-  barra: { flexDirection: 'row', borderTopWidth: 1, borderColor: c.borde },
+  barra: { position: 'absolute', left: 26, right: 26, borderRadius: 31, boxShadow: '0px 8px 24px rgba(15, 23, 42, 0.18)' },
+  cristal: { flexDirection: 'row', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 31, overflow: 'hidden',
+    backgroundColor: c.tarjeta + '80', borderWidth: 1, borderColor: c.tarjeta + 'CC' },
   pestana: { flex: 1, alignItems: 'center', paddingVertical: 16 },
 });
