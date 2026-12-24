@@ -6,18 +6,30 @@ import * as Location from 'expo-location';
 import MapView, { Marker } from 'react-native-maps';
 import { supabase } from './supabase';
 import SelectorUbicacion, { Punto } from './SelectorUbicacion';
+import DireccionCita from './DireccionCita';
+import Ganancias from './Ganancias';
+
+const TIPOS = [
+  ['local', 'Tengo un local', 'Tus clientes ven tu dirección y van contigo.', 'Dirección en Tapachula'],
+  ['domicilio', 'Voy a domicilio', 'No publicas tu casa. El cliente te da su dirección.', 'Colonias o zona que cubres'],
+  ['casa', 'Atiendo en mi casa', 'En público solo tu colonia. La exacta, a quien reserve.', 'Solo tu colonia (se verá en público)'],
+] as const;
 
 type Negocio = {
   id: number;
   nombre: string;
   categoria: string;
   aprobado: boolean;
+  tipo: 'local' | 'casa' | 'domicilio';
   pausado: boolean;
+  suspendido: boolean;
   rechazado: boolean;
   motivo: string | null;
   foto: string | null;
   horas: number[];
   descansos: number[];
+  lugares: number;
+  cupos: Record<string, number>;
   lat: number | null;
   lng: number | null;
   fotos_negocio: { id: number; url: string }[];
@@ -29,6 +41,8 @@ type Cita = {
   estado: string;
   cliente_nombre: string | null;
   cliente_telefono: string | null;
+  manual: boolean;
+  reprogramada: number;
   fin: string | null;
   servicios: { nombre: string } | null;
 };
@@ -51,7 +65,11 @@ const duracionTexto = (min: number) => {
 };
 const hm = (d: Date) => `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`;
 
+// Si la cita no tiene hora final, se calcula una hora
+const finDe = (x: Cita) => (x.fin ? new Date(x.fin).getTime() : new Date(x.fecha).getTime() + 3600000);
+
 export default function MiNegocio({ usuario, categorias, s, c, onEntrar, onEliminado }: Props) {
+  const [vista, setVista] = useState<'agenda' | 'historial' | 'ganancias' | 'ajustes'>('agenda');
   const [cargando, setCargando] = useState(true);
   const [ocupado, setOcupado] = useState(false);
   const [negocio, setNegocio] = useState<Negocio | null>(null);
@@ -60,6 +78,8 @@ export default function MiNegocio({ usuario, categorias, s, c, onEntrar, onElimi
   const [perfiles, setPerfiles] = useState<Perfil[]>([]);
   const [abierto, setAbierto] = useState<number | null>(null);
   const [responsable, setResponsable] = useState('');
+  const [tipo, setTipo] = useState<'local' | 'casa' | 'domicilio'>('local');
+  const [exacta, setExacta] = useState('');
 
   // Datos para registrar el negocio
   const [nombre, setNombre] = useState('');
@@ -83,11 +103,19 @@ export default function MiNegocio({ usuario, categorias, s, c, onEntrar, onElimi
   const [precio, setPrecio] = useState('');
   const [duracion, setDuracion] = useState(60);
 
+  // Formulario para anotar una cita a mano
+  const [agendando, setAgendando] = useState(false);
+  const [mNombre, setMNombre] = useState('');
+  const [mTelefono, setMTelefono] = useState('');
+  const [mServicio, setMServicio] = useState<number | null>(null);
+  const [mDia, setMDia] = useState(0);
+  const [mHora, setMHora] = useState<number | null>(null);
+
   async function cargar() {
     if (!usuario) return setCargando(false);
     const { data, error } = await supabase
       .from('negocios')
-      .select('id, nombre, categoria, aprobado, pausado, rechazado, motivo, foto, horas, descansos, lat, lng, fotos_negocio(id, url), servicios(id, nombre, precio, duracion_min)')
+      .select('id, nombre, categoria, aprobado, tipo, pausado, suspendido, rechazado, motivo, foto, horas, descansos, lugares, cupos, lat, lng, fotos_negocio(id, url), servicios(id, nombre, precio, duracion_min)')
       .eq('dueno', usuario)
       .is('eliminado_en', null)
       .limit(1);
@@ -98,16 +126,19 @@ export default function MiNegocio({ usuario, categorias, s, c, onEntrar, onElimi
     const mio = (data?.[0] ?? null) as unknown as Negocio | null;
     setNegocio(mio);
     if (mio) {
-      const privado = await supabase.from('negocios_privado').select('responsable').eq('negocio_id', mio.id).maybeSingle();
-      if (privado.data) setResponsable(privado.data.responsable);
+      const privado = await supabase.from('negocios_privado').select('responsable, direccion_exacta').eq('negocio_id', mio.id).maybeSingle();
+      if (privado.data) {
+        setResponsable(privado.data.responsable ?? '');
+        setExacta(privado.data.direccion_exacta ?? '');
+      }
       const solicitud = await supabase.from('solicitudes_ubicacion').select('negocio_id').eq('negocio_id', mio.id).maybeSingle();
       setEnRevision(!!solicitud.data);
       const respuesta = await supabase
         .from('citas')
-        .select('id, fecha, fin, estado, cliente_nombre, cliente_telefono, servicios(nombre)')
+        .select('id, fecha, fin, estado, manual, reprogramada, cliente_nombre, cliente_telefono, servicios(nombre)')
         .eq('negocio_id', mio.id)
-        .gte('fecha', new Date().toISOString())
-        .order('fecha');
+        .order('fecha', { ascending: false })
+        .limit(200);
       if (respuesta.error) setFallo(respuesta.error.message);
       else setCitas(respuesta.data as unknown as Cita[]);
       const clientes = await supabase.rpc('perfiles_clientes', { p_negocio: mio.id });
@@ -122,13 +153,19 @@ export default function MiNegocio({ usuario, categorias, s, c, onEntrar, onElimi
     if (!nombre.trim() || !categoria || !direccion.trim() || telefono.replace(/\D/g, '').length < 10) {
       return Alert.alert('Faltan datos', 'Escribe nombre, categoría, dirección y un teléfono de 10 dígitos.');
     }
+    if (tipo === 'casa' && exacta.trim().length < 10) return Alert.alert('Faltan datos', 'Escribe la dirección exacta de tu casa.');
     setOcupado(true);
-    const { error } = await supabase.from('negocios').insert({
-      nombre: nombre.trim(), categoria, direccion: direccion.trim(), telefono: telefono.trim(),
-    });
+    const { data: creado, error } = await supabase.from('negocios').insert({
+      nombre: nombre.trim(), categoria, direccion: direccion.trim(), telefono: telefono.trim(), tipo,
+    }).select('id').single();
+    if (!error && tipo === 'casa') {
+      const privado = await supabase.from('negocios_privado').upsert({ negocio_id: creado.id, direccion_exacta: exacta.trim() });
+      if (privado.error) Alert.alert('Falta tu dirección exacta', 'Guárdala en Mi negocio, en Verificación.');
+    }
     setOcupado(false);
     if (error) return Alert.alert('No se pudo registrar', error.message);
     Keyboard.dismiss();
+    setVista('ajustes');
     Alert.alert('Negocio enviado', 'Está en revisión. Completa tus fotos, servicios, horarios y ubicación.');
     cargar();
   }
@@ -196,16 +233,20 @@ export default function MiNegocio({ usuario, categorias, s, c, onEntrar, onElimi
     }
   }
 
-  async function cambiarHora(h: number) {
-    if (!negocio) return;
-    const horas = negocio.horas.includes(h)
-      ? negocio.horas.filter(x => x !== h)
-      : [...negocio.horas, h].sort((a, b) => a - b);
+  // Cuántas personas atienden a esa hora; 0 es cerrado
+  const personasA = (h: number) => (negocio?.horas.includes(h) ? negocio.cupos[h] ?? negocio.lugares : 0);
+
+  async function cambiarPersonas(h: number, n: number) {
+    if (!negocio || n < 0 || n > 20) return;
+    const horas = [...negocio.horas.filter(x => x !== h), ...(n > 0 ? [h] : [])].sort((a, b) => a - b);
+    const cupos = { ...negocio.cupos };
+    if (n > 0) cupos[h] = n;
+    else delete cupos[h];
     setOcupado(true);
-    const { error } = await supabase.from('negocios').update({ horas }).eq('id', negocio.id);
+    const { error } = await supabase.from('negocios').update({ horas, cupos }).eq('id', negocio.id);
     setOcupado(false);
     if (error) return Alert.alert('No se pudo guardar el horario', error.message);
-    setNegocio({ ...negocio, horas });
+    setNegocio({ ...negocio, horas, cupos });
   }
 
   async function agregarTrabajo() {
@@ -390,8 +431,8 @@ export default function MiNegocio({ usuario, categorias, s, c, onEntrar, onElimi
     ]);
   }
 
-  function cancelarCita(id: number) {
-    Alert.alert('¿Cancelar esta cita?', 'El cliente recibirá el 100% de su anticipo.', [
+  function cancelarCita(id: number, manual: boolean) {
+    Alert.alert('¿Cancelar esta cita?', manual ? 'El horario quedará libre.' : 'El cliente recibirá el 100% de su anticipo.', [
       { text: 'Conservar', style: 'cancel' },
       {
         text: 'Cancelar cita', style: 'destructive',
@@ -424,6 +465,15 @@ export default function MiNegocio({ usuario, categorias, s, c, onEntrar, onElimi
       <>
         <Text style={s.titulo}>Registra tu negocio</Text>
         <Text style={s.gris}>Recibes el 70% del anticipo de cada reservación.</Text>
+        {TIPOS.map(([id, titulo, texto]) => (
+          <Pressable key={id} style={[s.opcion, tipo === id && s.elegida]} onPress={() => setTipo(id)}>
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text style={[s.blanco, { fontWeight: '700' }]}>{titulo}</Text>
+              <Text style={s.gris}>{texto}</Text>
+            </View>
+            <Ionicons name={tipo === id ? 'radio-button-on' : 'radio-button-off'} size={22} color={c.verde} />
+          </Pressable>
+        ))}
         <TextInput style={s.buscador} placeholder="Nombre del negocio" placeholderTextColor="#64748b" value={nombre} onChangeText={setNombre} />
 
         <Text style={s.subtitulo}>Categoría: {categoria || 'sin elegir'}</Text>
@@ -437,7 +487,10 @@ export default function MiNegocio({ usuario, categorias, s, c, onEntrar, onElimi
           ))}
         </View>
 
-        <TextInput style={s.buscador} placeholder="Dirección en Tapachula" placeholderTextColor="#64748b" value={direccion} onChangeText={setDireccion} />
+        <TextInput style={s.buscador} placeholder={TIPOS.find(x => x[0] === tipo)![3]} placeholderTextColor="#64748b" value={direccion} onChangeText={setDireccion} />
+        {tipo === 'casa' && (
+          <TextInput style={s.buscador} placeholder="Dirección exacta (privada)" placeholderTextColor="#64748b" value={exacta} onChangeText={setExacta} multiline />
+        )}
         <TextInput style={s.buscador} placeholder="Teléfono (10 dígitos)" placeholderTextColor="#64748b" value={telefono} onChangeText={setTelefono} keyboardType="phone-pad" />
         <Pressable disabled={ocupado} style={s.boton} onPress={registrar}>
           <Text style={s.textoBoton}>{ocupado ? 'Enviando…' : 'Registrar negocio'}</Text>
@@ -446,8 +499,209 @@ export default function MiNegocio({ usuario, categorias, s, c, onEntrar, onElimi
     );
   }
 
+  // La agenda va de la más cercana a la más lejana; el historial, al revés
+  const agenda = citas.filter(x => x.estado === 'confirmada' && finDe(x) > Date.now()).reverse();
+  const historial = citas.filter(x => !agenda.includes(x));
+  const esHoy = (x: Cita) => new Date(x.fecha).toDateString() === new Date().toDateString();
+  const hoy = agenda.filter(esHoy);
+  const despues = agenda.filter(x => !esHoy(x));
+
+  function tarjetaCita(cita: Cita) {
+    const d = new Date(cita.fecha);
+    const perfil = cita.manual ? undefined : perfiles.find(p => p.cita_id === cita.id);
+    const activa = cita.estado === 'confirmada' && finDe(cita) > Date.now();
+    const enCurso = activa && d.getTime() <= Date.now();
+    return (
+      <View key={cita.id} style={[s.tarjeta, s.info]}>
+        <Text style={s.nombre}>{d.getDate()}/{d.getMonth() + 1} · {hm(d)}{cita.fin ? ' a ' + hm(new Date(cita.fin)) : ''}</Text>
+        <Text style={s.gris}>{cita.servicios?.nombre}</Text>
+        {activa && cita.reprogramada > 0 && <Text style={s.verde}>El cliente cambió la hora</Text>}
+        {activa && !cita.manual && negocio!.tipo !== 'local' && <DireccionCita s={s} cita={cita.id} />}
+        <Pressable style={[s.fila, { justifyContent: 'flex-start' }]} onPress={() => setAbierto(abierto === cita.id ? null : cita.id)}>
+          {perfil?.avatar ? (
+            <Image source={{ uri: perfil.avatar }} style={{ width: 48, height: 48, borderRadius: 24 }} />
+          ) : (
+            <Ionicons name="person-circle" size={48} color={c.verde} />
+          )}
+          <View style={{ flex: 1 }}>
+            <Text style={s.blanco}>{cita.cliente_nombre ?? 'Cita anterior, sin datos'}</Text>
+            {cita.manual && <Text style={s.gris}>Anotada por ti</Text>}
+            {!!perfil && <Text style={s.verde}>{abierto === cita.id ? 'Ocultar perfil' : 'Ver perfil'}</Text>}
+          </View>
+        </Pressable>
+        {abierto === cita.id && !!perfil && (
+          <View style={{ alignItems: 'center', gap: 8 }}>
+            {!!perfil.avatar && <Image source={{ uri: perfil.avatar }} style={{ width: 160, height: 160, borderRadius: 80 }} />}
+            <Text style={s.gris}>Citas anteriores contigo: {perfil.visitas}</Text>
+            <Text style={s.gris}>Cancelaciones del cliente contigo: {perfil.canceladas}</Text>
+          </View>
+        )}
+        {!!cita.cliente_telefono && activa && (
+          <View style={s.fila}>
+            <Pressable style={[s.boton, { flex: 1, flexDirection: 'row', justifyContent: 'center', gap: 8, backgroundColor: '#4f46e5' }]}
+              onPress={() => Linking.openURL(`tel:${cita.cliente_telefono?.replace(/[^\d+]/g, '')}`)}>
+              <Ionicons name="call" size={20} color="#fff" />
+              <Text style={[s.textoBoton, { color: '#fff' }]}>Llamar</Text>
+            </Pressable>
+            <Pressable style={[s.boton, { flex: 1, flexDirection: 'row', justifyContent: 'center', gap: 8, backgroundColor: '#25D366' }]}
+              onPress={() => {
+                const numero = cita.cliente_telefono!.replace(/\D/g, '');
+                const mensaje = `Hola ${cita.cliente_nombre ?? ''}, te escribo de ${negocio!.nombre} sobre tu cita del ${d.getDate()}/${d.getMonth() + 1} a las ${d.getHours()}:00.`;
+                Linking.openURL(`https://wa.me/${numero.length === 10 ? '52' + numero : numero}?text=${encodeURIComponent(mensaje)}`);
+              }}>
+              <Ionicons name="logo-whatsapp" size={20} color="#ffffff" />
+              <Text style={s.textoBoton}>WhatsApp</Text>
+            </Pressable>
+          </View>
+        )}
+        {enCurso && <Text style={s.verde}>En curso</Text>}
+        {activa && !enCurso && (
+          <Pressable style={s.cancelar} onPress={() => cancelarCita(cita.id, cita.manual)}>
+            <Text style={s.textoCancelar}>Cancelar cita</Text>
+          </Pressable>
+        )}
+        {!activa && (
+          <Text style={cita.estado === 'confirmada' ? s.gris : s.textoCancelar}>
+            {cita.estado === 'confirmada' ? 'Terminada' : 'Cancelada'}
+          </Text>
+        )}
+      </View>
+    );
+  }
+
+  const diasProximos = Array.from({ length: 7 }, (_, i) => {
+    const d = new Date();
+    d.setDate(d.getDate() + i);
+    return d;
+  });
+  const servicioElegido = negocio.servicios.find(x => x.id === mServicio);
+  const inicioDe = (h: number) => {
+    const d = new Date(diasProximos[mDia]);
+    d.setHours(h, 0, 0, 0);
+    return d;
+  };
+  // Horas donde el servicio cabe completo y no choca con otra cita
+  const libres = !servicioElegido || negocio.descansos.includes(diasProximos[mDia].getDay()) ? [] : negocio.horas.filter(h => {
+    const inicio = inicioDe(h).getTime();
+    const final = inicio + servicioElegido.duracion_min * 60000;
+    const cabe = Array.from({ length: Math.ceil(servicioElegido.duracion_min / 60) }, (_, i) => h + i).every(x => negocio.horas.includes(x));
+    // Momentos a revisar: el inicio y cada cita que empiece mientras dura esta
+    const momentos = [
+      inicio,
+      ...Array.from({ length: Math.ceil(servicioElegido.duracion_min / 60) - 1 }, (_, i) => inicio + (i + 1) * 3600000),
+      ...agenda.map(x => new Date(x.fecha).getTime()).filter(m => m > inicio && m < final),
+    ];
+    const llena = momentos.some(m => agenda.filter(x => new Date(x.fecha).getTime() <= m && finDe(x) > m).length >= personasA(new Date(m).getHours()));
+    return cabe && !llena && inicio + 3600000 > Date.now();
+  });
+
+  async function agendar() {
+    if (mNombre.trim().length < 2 || !servicioElegido || mHora === null) {
+      return Alert.alert('Faltan datos', 'Escribe el nombre y elige servicio, día y hora.');
+    }
+    setOcupado(true);
+    const { error } = await supabase.rpc('agendar_cita_manual', {
+      p_servicio: servicioElegido.id, p_fecha: inicioDe(mHora).toISOString(), p_nombre: mNombre.trim(), p_telefono: mTelefono.trim(),
+    });
+    setOcupado(false);
+    if (error) return Alert.alert('No se pudo agendar', error.message);
+    Keyboard.dismiss();
+    setAgendando(false);
+    setMNombre('');
+    setMTelefono('');
+    setMHora(null);
+    cargar();
+  }
+
+  const formulario = !agendando ? (
+    <Pressable style={s.boton} onPress={() => setAgendando(true)}>
+      <Text style={s.textoBoton}>Agendar cita</Text>
+    </Pressable>
+  ) : (
+    <View style={[s.tarjeta, s.info]}>
+      <Text style={s.nombre}>Nueva cita</Text>
+      <TextInput style={s.buscador} placeholder="Nombre del cliente" placeholderTextColor="#64748b" value={mNombre} onChangeText={setMNombre} />
+      <TextInput style={s.buscador} placeholder="Teléfono (opcional)" placeholderTextColor="#64748b" value={mTelefono} onChangeText={setMTelefono} keyboardType="phone-pad" />
+
+      <Text style={s.gris}>Servicio</Text>
+      {!negocio.servicios.length && <Text style={s.gris}>Primero agrega un servicio en Ajustes.</Text>}
+      <View style={s.horas}>
+        {negocio.servicios.map(x => (
+          <Pressable key={x.id} style={[s.chip, mServicio === x.id && s.elegida]} onPress={() => { setMServicio(x.id); setMHora(null); }}>
+            <Text style={s.blanco}>{x.nombre}</Text>
+          </Pressable>
+        ))}
+      </View>
+
+      <Text style={s.gris}>Día</Text>
+      <View style={s.horas}>
+        {diasProximos.map((d, i) => (
+          <Pressable key={i} style={[s.chip, mDia === i && s.elegida]} onPress={() => { setMDia(i); setMHora(null); }}>
+            <Text style={s.blanco}>{i === 0 ? 'Hoy' : `${d.getDate()}/${d.getMonth() + 1}`}</Text>
+          </Pressable>
+        ))}
+      </View>
+
+      <Text style={s.gris}>Hora</Text>
+      <View style={s.horas}>
+        {libres.map(h => (
+          <Pressable key={h} style={[s.chip, mHora === h && s.elegida]} onPress={() => setMHora(h)}>
+            <Text style={s.blanco}>{h}:00</Text>
+          </Pressable>
+        ))}
+      </View>
+      {!libres.length && <Text style={s.gris}>{servicioElegido ? 'No hay horas libres ese día.' : 'Elige un servicio para ver las horas.'}</Text>}
+
+      <Pressable disabled={ocupado} style={s.boton} onPress={agendar}>
+        <Text style={s.textoBoton}>{ocupado ? 'Guardando…' : 'Guardar cita'}</Text>
+      </Pressable>
+      <Pressable disabled={ocupado} style={s.chip} onPress={() => setAgendando(false)}>
+        <Text style={[s.blanco, { textAlign: 'center' }]}>Salir sin guardar</Text>
+      </Pressable>
+    </View>
+  );
+
+  const pestanas = (
+    <View style={{ flexDirection: 'row' }}>
+      {([['agenda', 'Agenda'], ['historial', 'Historial'], ['ganancias', 'Ganancias'], ['ajustes', 'Ajustes']] as const).map(([id, titulo]) => (
+        <Pressable key={id} onPress={() => setVista(id)}
+          style={{ flex: 1, alignItems: 'center', paddingVertical: 12, borderBottomWidth: 2, borderColor: vista === id ? c.texto : c.borde }}>
+          <Text style={vista === id ? s.blanco : s.gris}>{titulo}</Text>
+        </Pressable>
+      ))}
+    </View>
+  );
+
+  if (vista !== 'ajustes') {
+    return (
+      <>
+        <Text style={s.titulo}>{negocio.nombre}</Text>
+        {pestanas}
+        {(!negocio.aprobado || negocio.suspendido) && <Text style={s.textoCancelar}>Tu negocio no está visible. Revisa Ajustes.</Text>}
+        {vista === 'ganancias' ? (
+          <Ganancias s={s} negocio={negocio.id} />
+        ) : vista === 'agenda' ? (
+          <>
+            {formulario}
+            {!agenda.length && <Text style={s.gris}>No tienes citas por atender.</Text>}
+            {hoy.length > 0 && <Text style={s.subtitulo}>Hoy</Text>}
+            {hoy.map(tarjetaCita)}
+            {despues.length > 0 && <Text style={s.subtitulo}>Próximos días</Text>}
+            {despues.map(tarjetaCita)}
+          </>
+        ) : (
+          <>
+            {!historial.length && <Text style={s.gris}>Todavía no hay historial.</Text>}
+            {historial.map(tarjetaCita)}
+          </>
+        )}
+      </>
+    );
+  }
+
   return (
     <>
+      {pestanas}
       <View style={{ borderRadius: 24, overflow: 'hidden', backgroundColor: c.tarjeta }}>
         {negocio.foto ? (
           <Image source={{ uri: negocio.foto }} style={s.imagen} />
@@ -472,6 +726,7 @@ export default function MiNegocio({ usuario, categorias, s, c, onEntrar, onElimi
             {negocio.aprobado ? (negocio.pausado ? 'Pausado: no apareces' : 'Visible para los clientes') : negocio.rechazado ? 'No aprobado' : 'En revisión'}
           </Text>
         </View>
+        {negocio.suspendido && <Text style={s.textoCancelar}>Suspendido por reportes de clientes. No apareces ni recibes reservas mientras SERVI lo revisa.</Text>}
         {negocio.rechazado && !!negocio.motivo && <Text style={s.textoCancelar}>{negocio.motivo}</Text>}
       </View>
 
@@ -536,6 +791,19 @@ export default function MiNegocio({ usuario, categorias, s, c, onEntrar, onElimi
       <Pressable disabled={ocupado} style={s.chip} onPress={guardarResponsable}>
         <Text style={[s.verde, { textAlign: 'center' }]}>Guardar responsable</Text>
       </Pressable>
+      {negocio.tipo === 'casa' && (
+        <>
+          <TextInput style={s.buscador} placeholder="Dirección exacta (privada)" placeholderTextColor="#64748b" value={exacta} onChangeText={setExacta} multiline />
+          <Pressable style={s.chip} onPress={async () => {
+            const { error } = await supabase.from('negocios_privado').upsert({ negocio_id: negocio.id, direccion_exacta: exacta.trim() });
+            Alert.alert(error ? 'No se pudo guardar' : 'Listo', error ? error.message : 'Dirección guardada.');
+          }}>
+            <Text style={[s.verde, { textAlign: 'center' }]}>Guardar dirección privada</Text>
+          </Pressable>
+        </>
+      )}
+      {negocio.tipo !== 'domicilio' && (
+      <>
       <Text style={s.subtitulo}>Ubicación</Text>
       <Text style={s.gris}>
         {negocio.aprobado
@@ -565,7 +833,7 @@ export default function MiNegocio({ usuario, categorias, s, c, onEntrar, onElimi
         <ScrollView style={{ backgroundColor: 'rgba(0,0,0,0.65)' }} contentContainerStyle={{ flexGrow: 1, justifyContent: 'center', padding: 20 }} keyboardShouldPersistTaps="handled">
           <View style={[s.tarjeta, s.info]}>
             <Text style={s.nombre}>Confirma tu ubicación</Text>
-            <Text style={s.gris}>Esta dirección es la que verán tus clientes. Corrígela y agrega referencias.</Text>
+            <Text style={s.gris}>{negocio.tipo === 'casa' ? 'Esto se verá en público: escribe solo tu colonia.' : 'Esta dirección es la que verán tus clientes. Corrígela y agrega referencias.'}</Text>
             <TextInput style={s.buscador} placeholder="Dirección y referencias" placeholderTextColor="#64748b" value={nuevaDireccion} onChangeText={setNuevaDireccion} multiline />
             <Pressable disabled={ocupado} style={s.boton} onPress={confirmarUbicacion}>
               <Text style={s.textoBoton}>{ocupado ? 'Verificando…' : 'Confirmar ubicación'}</Text>
@@ -578,6 +846,8 @@ export default function MiNegocio({ usuario, categorias, s, c, onEntrar, onElimi
       </Modal>
       <SelectorUbicacion visible={enMapa} titulo="Ubicación de tu negocio" inicial={punto} s={s} c={c}
         onCerrar={() => setEnMapa(false)} onElegir={elegirPunto} />
+      </>
+      )}
 
       <Text style={s.subtitulo}>Mis servicios</Text>
       {!negocio.servicios.length && <Text style={s.gris}>Agrega tu primer servicio.</Text>}
@@ -613,12 +883,39 @@ export default function MiNegocio({ usuario, categorias, s, c, onEntrar, onElimi
       )}
 
       <Text style={s.subtitulo}>Mis horarios</Text>
-      <Text style={s.gris}>Toca las horas en las que atiendes, para todos los días. Un servicio largo solo se puede reservar si cabe completo en tus horas abiertas.</Text>
-      <View style={s.horas}>
-        {Array.from({ length: 15 }, (_, i) => i + 7).map(h => (
-          <Pressable key={h} disabled={ocupado} style={[s.chip, negocio.horas.includes(h) && s.elegida]} onPress={() => cambiarHora(h)}>
-            <Text style={s.blanco}>{h}:00</Text>
-          </Pressable>
+      <Text style={s.gris}>Pon cuántas personas atienden en cada hora, con + y −. En 0 está cerrado. Aplica para todos los días que abres.</Text>
+      <View style={s.tarjeta}>
+        {Array.from({ length: 15 }, (_, i) => i + 7).map(h => {
+          const n = personasA(h);
+          return (
+            <View key={h} style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14, paddingVertical: 6, borderBottomWidth: h < 21 ? 1 : 0, borderColor: c.borde }}>
+              <Text style={[s.blanco, { width: 48, fontWeight: '700' }]}>{h}:00</Text>
+              <Text style={[n ? s.blanco : s.gris, { flex: 1 }]}>{n === 0 ? 'Cerrado' : n === 1 ? '1 persona' : `${n} personas`}</Text>
+              <Pressable disabled={ocupado || n === 0} onPress={() => cambiarPersonas(h, n - 1)} accessibilityLabel={`Menos personas a las ${h}`} style={{ padding: 6, opacity: n === 0 ? 0.3 : 1 }}>
+                <Ionicons name="remove-circle-outline" size={30} color={c.verde} />
+              </Pressable>
+              <Pressable disabled={ocupado || n === 20} onPress={() => cambiarPersonas(h, n + 1)} accessibilityLabel={`Más personas a las ${h}`} style={{ padding: 6 }}>
+                <Ionicons name="add-circle-outline" size={30} color={c.verde} />
+              </Pressable>
+            </View>
+          );
+        })}
+      </View>
+
+      <View style={[s.tarjeta, s.info]}>
+        <Text style={s.nombre}>Así quedó tu día</Text>
+        {!negocio.horas.length && <Text style={s.gris}>Todavía no tienes horas abiertas.</Text>}
+        {negocio.horas.reduce<{ de: number; a: number; n: number }[]>((tramos, h) => {
+          // Junta las horas seguidas que tienen las mismas personas
+          const ultimo = tramos[tramos.length - 1];
+          if (ultimo && ultimo.a === h && ultimo.n === personasA(h)) ultimo.a = h + 1;
+          else tramos.push({ de: h, a: h + 1, n: personasA(h) });
+          return tramos;
+        }, []).map(x => (
+          <View key={x.de} style={s.fila}>
+            <Text style={s.blanco}>{x.de}:00 a {x.a}:00</Text>
+            <Text style={s.verde}>{x.n === 1 ? '1 persona' : `${x.n} personas`}</Text>
+          </View>
         ))}
       </View>
 
@@ -631,62 +928,6 @@ export default function MiNegocio({ usuario, categorias, s, c, onEntrar, onElimi
           </Pressable>
         ))}
       </View>
-
-      <Text style={s.subtitulo}>Próximas citas</Text>
-      {!citas.length && <Text style={s.gris}>Todavía no hay citas.</Text>}
-      {citas.map(cita => {
-        const d = new Date(cita.fecha);
-        const perfil = perfiles.find(p => p.cita_id === cita.id);
-        return (
-          <View key={cita.id} style={[s.tarjeta, s.info]}>
-            <Text style={s.nombre}>{d.getDate()}/{d.getMonth() + 1} · {hm(d)}{cita.fin ? ' a ' + hm(new Date(cita.fin)) : ''}</Text>
-            <Text style={s.gris}>{cita.servicios?.nombre}</Text>
-            <Pressable style={[s.fila, { justifyContent: 'flex-start' }]} onPress={() => setAbierto(abierto === cita.id ? null : cita.id)}>
-              {perfil?.avatar ? (
-                <Image source={{ uri: perfil.avatar }} style={{ width: 48, height: 48, borderRadius: 24 }} />
-              ) : (
-                <Ionicons name="person-circle" size={48} color={c.verde} />
-              )}
-              <View style={{ flex: 1 }}>
-                <Text style={s.blanco}>{cita.cliente_nombre ?? 'Cita anterior, sin datos'}</Text>
-                {!!perfil && <Text style={s.verde}>{abierto === cita.id ? 'Ocultar perfil' : 'Ver perfil'}</Text>}
-              </View>
-            </Pressable>
-            {abierto === cita.id && !!perfil && (
-              <View style={{ alignItems: 'center', gap: 8 }}>
-                {!!perfil.avatar && <Image source={{ uri: perfil.avatar }} style={{ width: 160, height: 160, borderRadius: 80 }} />}
-                <Text style={s.gris}>Citas anteriores contigo: {perfil.visitas}</Text>
-                <Text style={s.gris}>Cancelaciones del cliente contigo: {perfil.canceladas}</Text>
-              </View>
-            )}
-            {!!cita.cliente_telefono && cita.estado === 'confirmada' && (
-              <View style={s.fila}>
-                <Pressable style={[s.boton, { flex: 1, flexDirection: 'row', justifyContent: 'center', gap: 8, backgroundColor: '#4f46e5' }]}
-                  onPress={() => Linking.openURL(`tel:${cita.cliente_telefono?.replace(/[^\d+]/g, '')}`)}>
-                  <Ionicons name="call" size={20} color="#fff" />
-                  <Text style={[s.textoBoton, { color: '#fff' }]}>Llamar</Text>
-                </Pressable>
-                <Pressable style={[s.boton, { flex: 1, flexDirection: 'row', justifyContent: 'center', gap: 8, backgroundColor: '#25D366' }]}
-                  onPress={() => {
-                    const numero = cita.cliente_telefono!.replace(/\D/g, '');
-                    const mensaje = `Hola ${cita.cliente_nombre ?? ''}, te escribo de ${negocio.nombre} sobre tu cita del ${d.getDate()}/${d.getMonth() + 1} a las ${d.getHours()}:00.`;
-                    Linking.openURL(`https://wa.me/${numero.length === 10 ? '52' + numero : numero}?text=${encodeURIComponent(mensaje)}`);
-                  }}>
-                  <Ionicons name="logo-whatsapp" size={20} color="#ffffff" />
-                  <Text style={s.textoBoton}>WhatsApp</Text>
-                </Pressable>
-              </View>
-            )}
-            {cita.estado === 'confirmada' ? (
-              <Pressable style={s.cancelar} onPress={() => cancelarCita(cita.id)}>
-                <Text style={s.textoCancelar}>Cancelar cita</Text>
-              </Pressable>
-            ) : (
-              <Text style={s.textoCancelar}>Cancelada</Text>
-            )}
-          </View>
-        );
-      })}
 
       <View style={{ height: 1, backgroundColor: c.borde, marginTop: 16 }} />
       <Pressable style={s.cancelar} onPress={eliminarNegocio}>

@@ -18,7 +18,8 @@
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "package": "com.leomar1702.servify"
+      "package": "com.leomar1702.servify",
+      "googleServicesFile": "./google-services.json"
     },
     "web": {
       "output": "server",
@@ -34,7 +35,14 @@
           "imageWidth": 76
         }
       ],
-      "expo-sqlite"
+      "expo-sqlite",
+      "expo-notifications",
+      [
+        "react-native-maps",
+        {
+          "androidGoogleMapsApiKey": "PEGA_AQUI_TU_LLAVE"
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true,
@@ -49,6 +57,7 @@
       "eas": {
         "projectId": "56eace08-937a-4ea2-be49-eb556cd1a4ab"
       }
-    }
+    },
+    "owner": "leomar1702"
   }
 }

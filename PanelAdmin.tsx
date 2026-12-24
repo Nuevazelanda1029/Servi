@@ -4,6 +4,7 @@ import { Alert, Image, Linking, Modal, Pressable, ScrollView, Text, TextInput, V
 import MapView, { Marker } from 'react-native-maps';
 import { supabase } from './supabase';
 import Galeria from './Galeria';
+import HistorialReportes from './HistorialReportes';
 
 type Negocio = {
   id: number;
@@ -20,6 +21,8 @@ type Negocio = {
   horas: number[];
   descansos: number[];
   responsable: string | null;
+  tipo: string;
+  direccion_exacta: string | null;
   correo: string | null;
   servicios: { id: number; nombre: string; precio: number }[];
   fotos: { id: number; url: string }[];
@@ -29,6 +32,7 @@ type Cambio = {
   negocio_id: number; nombre: string; motivo: string; direccion_actual: string | null; direccion: string;
   lat_actual: number | null; lng_actual: number | null; lat: number; lng: number;
 };
+type Reporte = { id: number; motivo: string; cliente: string | null; datos: any };
 const abrirMapa = (lat: number, lng: number) => Linking.openURL(`https://www.google.com/maps/search/?api=1&query=${lat},${lng}`);
 
 const DIAS = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
@@ -43,6 +47,8 @@ export default function PanelAdmin({ s, c, onCambio }: Props) {
   const [motivo, setMotivo] = useState('');
   const [ocupado, setOcupado] = useState(false);
   const [cambios, setCambios] = useState<Cambio[]>([]);
+  const [reportes, setReportes] = useState<Reporte[]>([]);
+  const [respuestas, setRespuestas] = useState<Record<number, string>>({});
 
   async function cargar() {
     const { data: es } = await supabase.rpc('es_admin');
@@ -56,6 +62,8 @@ export default function PanelAdmin({ s, c, onCambio }: Props) {
     setLista((data as Negocio[]).filter(n => !ids.has(n.id)));
     const ubicaciones = await supabase.rpc('admin_ubicaciones');
     if (!ubicaciones.error) setCambios(ubicaciones.data as Cambio[]);
+    const quejas = await supabase.rpc('admin_reportes');
+    if (!quejas.error) setReportes(quejas.data as Reporte[]);
   }
 
   useEffect(() => { cargar(); }, []);
@@ -86,9 +94,19 @@ export default function PanelAdmin({ s, c, onCambio }: Props) {
     onCambio();
   }
 
+  async function resolver(id: number) {
+    const mensaje = (respuestas[id] ?? '').trim();
+    if (mensaje.length < 5) return Alert.alert('Falta el mensaje', 'Escribe qué le quieres decir al cliente.');
+    setOcupado(true);
+    const { error } = await supabase.rpc('admin_responder_reporte', { p_id: id, p_respuesta: mensaje });
+    setOcupado(false);
+    if (error) return Alert.alert('No se pudo guardar', error.message);
+    cargar();
+  }
+
   if (!admin) return null;
 
-  const pendientes = lista.filter(n => estado(n) === 'Pendientes').length + cambios.length;
+  const pendientes = lista.filter(n => estado(n) === 'Pendientes').length + cambios.length + reportes.length;
   const visibles = lista.filter(n => estado(n) === vista);
 
   const dato = (icono: any, texto: string) => (
@@ -118,6 +136,23 @@ export default function PanelAdmin({ s, c, onCambio }: Props) {
 
           {!elegido ? (
             <>
+              {reportes.length > 0 && <Text style={s.subtitulo}>Reportes de clientes</Text>}
+              {reportes.map(r => (
+                <View key={r.id} style={[s.tarjeta, s.info]}>
+                  <Text style={s.nombre}>{r.datos?.nombre ?? 'Negocio'}</Text>
+                  <Text style={s.textoCancelar}>{r.motivo}</Text>
+                  <Text style={s.gris}>Reporta: {r.cliente}</Text>
+                  <Text style={s.blanco}>Datos al reservar:</Text>
+                  <Text style={s.gris}>
+                    {[r.datos?.responsable, r.datos?.telefono, r.datos?.correo, r.datos?.direccion].filter(Boolean).join('\n')}
+                  </Text>
+                  <TextInput style={[s.buscador, { minHeight: 80, textAlignVertical: 'top' }]} placeholder="Mensaje para el cliente" placeholderTextColor="#64748b"
+                    value={respuestas[r.id] ?? ''} onChangeText={x => setRespuestas(actual => ({ ...actual, [r.id]: x }))} multiline maxLength={1000} />
+                  <Pressable disabled={ocupado} style={s.boton} onPress={() => resolver(r.id)}>
+                    <Text style={s.textoBoton}>Responder y marcar como revisado</Text>
+                  </Pressable>
+                </View>
+              ))}
               {cambios.length > 0 && <Text style={s.subtitulo}>Cambios de ubicación</Text>}
               {cambios.map(x => (
                 <View key={x.negocio_id} style={[s.tarjeta, s.info]}>
@@ -146,6 +181,7 @@ export default function PanelAdmin({ s, c, onCambio }: Props) {
                   </Pressable>
                 </View>
               ))}
+              <HistorialReportes s={s} version={reportes.length} onCambio={onCambio} />
               <View style={{ flexDirection: 'row' }}>
                 {['Pendientes', 'Aprobados', 'Rechazados'].map(x => (
                   <Pressable key={x} onPress={() => setVista(x)} style={{ flex: 1, alignItems: 'center', paddingVertical: 12, borderBottomWidth: 2, borderColor: vista === x ? c.texto : c.borde }}>
@@ -171,7 +207,7 @@ export default function PanelAdmin({ s, c, onCambio }: Props) {
             </>
           ) : (
             <>
-              <Text style={s.gris}>{elegido.categoria}</Text>
+              <Text style={s.gris}>{elegido.categoria} · {elegido.tipo === 'domicilio' ? 'A domicilio' : elegido.tipo === 'casa' ? 'En su casa' : 'Local'}</Text>
               {elegido.foto ? <Image source={{ uri: elegido.foto }} style={[s.imagen, { borderRadius: 20 }]} /> : <Text style={s.textoCancelar}>Sin foto principal</Text>}
 
               <Text style={s.subtitulo}>Contacto</Text>
@@ -179,6 +215,7 @@ export default function PanelAdmin({ s, c, onCambio }: Props) {
               {dato('mail-outline', elegido.correo ?? 'Sin correo')}
               {dato('call-outline', elegido.telefono ?? 'Sin teléfono')}
               {dato('location-outline', elegido.direccion ?? 'Sin dirección')}
+              {elegido.tipo === 'casa' && dato('home-outline', `Exacta (privada): ${elegido.direccion_exacta ?? 'falta'}`)}
               {elegido.lat !== null && elegido.lng !== null ? (
                 <>
                   <View style={s.mapa}>

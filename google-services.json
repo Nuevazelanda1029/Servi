@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "580270173983",
+    "project_id": "servi-ce2dc",
+    "storage_bucket": "servi-ce2dc.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:580270173983:android:3e536c5bc9f007138d8a2a",
+        "android_client_info": {
+          "package_name": "com.leomar1702.servify"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBTyacdsH1JTTQpBbvm9mdbhNpZoezg_L4"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

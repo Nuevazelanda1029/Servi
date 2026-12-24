@@ -1,6 +1,6 @@
 import 'expo-sqlite/localStorage/install';
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, BackHandler, Image, Keyboard, Linking, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, useColorScheme, View } from 'react-native';
+import { ActivityIndicator, Alert, BackHandler, Image, Keyboard, Linking, Pressable, RefreshControl, ScrollView, Share, StyleSheet, Text, TextInput, useColorScheme, View } from 'react-native';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -15,6 +15,12 @@ import Registro from '../../Registro';
 import Recuperar from '../../Recuperar';
 import { Calificar, Dueno, Opiniones } from '../../Resenas';
 import Galeria from '../../Galeria';
+import Reportar from '../../Reportar';
+import Reprogramar from '../../Reprogramar';
+import DireccionCita from '../../DireccionCita';
+import { programarRecordatorios } from '../../Recordatorios';
+import { olvidarAvisos, registrarAvisos } from '../../Avisos';
+import EliminarCuenta from '../../EliminarCuenta';
 import SelectorUbicacion, { Punto } from '../../SelectorUbicacion';
 
 const grupos = [
@@ -29,7 +35,7 @@ const grupos = [
 
 // Colores para modo claro y modo oscuro
 const temas = {
-  claro: { fondo: '#f8fafc', tarjeta: '#ffffff', borde: '#e2e8f0', texto: '#0f172a', suave: '#475569', verde: '#1d4ed8', aviso: '#fef3c7', avisoTexto: '#713f12', rojo: '#b91c1c' },
+  claro: { fondo: '#eef2f7', tarjeta: '#ffffff', borde: '#e2e8f0', texto: '#0f172a', suave: '#475569', verde: '#1d4ed8', aviso: '#fef3c7', avisoTexto: '#713f12', rojo: '#b91c1c' },
   oscuro: { fondo: '#0b1120', tarjeta: '#1e293b', borde: '#334155', texto: '#ffffff', suave: '#cbd5e1', verde: '#60a5fa', aviso: '#422006', avisoTexto: '#fef3c7', rojo: '#fca5a5' },
 };
 
@@ -58,6 +64,16 @@ function promedio(r: { estrellas: number }[]) {
   return `Calificación ${media.toFixed(1)} de 5 (${r.length})`;
 }
 
+// Distancia en línea recta, en kilómetros
+function distanciaKm(a: Punto, n: { lat: number | null; lng: number | null }) {
+  if (n.lat === null || n.lng === null) return null;
+  const rad = Math.PI / 180;
+  const x = Math.sin((n.lat - a.lat) * rad / 2) ** 2
+    + Math.cos(a.lat * rad) * Math.cos(n.lat * rad) * Math.sin((n.lng - a.lng) * rad / 2) ** 2;
+  return 12742 * Math.asin(Math.sqrt(x));
+}
+const distanciaTexto = (km: number) => (km < 1 ? `${Math.max(1, Math.round(km * 100)) * 10} m` : `${km.toFixed(1)} km`);
+
 // Icono y color según la categoría del negocio
 function aspecto(categoria: string) {
   for (const g of grupos) {
@@ -68,6 +84,7 @@ function aspecto(categoria: string) {
 }
 
 type Negocio = {
+  tipo: 'local' | 'casa' | 'domicilio';
   id: number;
   nombre: string;
   categoria: string;
@@ -84,13 +101,21 @@ type Negocio = {
 type Cita = {
   id: number;
   fecha: string;
+  fin: string | null;
   estado: string;
   anticipo: number;
+  negocio_id: number;
+  servicio_id: number;
   reembolso: number | null;
-  negocios: { nombre: string } | null;
+  negocios: { nombre: string; tipo: string } | null;
   resenas: { estrellas: number; comentario: string | null; comentada_en: string | null; editada: boolean } | null;
   servicios: { nombre: string } | null;
 };
+
+// Una cita termina en su hora final; si no la tiene, se calcula una hora
+const finDe = (cita: Cita) => (cita.fin ? new Date(cita.fin).getTime() : new Date(cita.fecha).getTime() + 3600000);
+const esProxima = (cita: Cita) => cita.estado === 'confirmada' && finDe(cita) > Date.now();
+const yaPaso = (cita: Cita) => cita.estado === 'confirmada' && finDe(cita) <= Date.now();
 
 export default function Inicio() {
   const oscuro = useColorScheme() === 'dark';
@@ -101,6 +126,9 @@ export default function Inicio() {
   const [sesion, setSesion] = useState<Session | null>(null);
   const [negocios, setNegocios] = useState<Negocio[]>([]);
   const [citas, setCitas] = useState<Cita[]>([]);
+  // Evita borrar los recordatorios antes de que carguen las citas
+  const [citasListas, setCitasListas] = useState(false);
+  const [reportes, setReportes] = useState<{ cita_id: number; respuesta: string | null; visto: boolean }[]>([]);
   const [cargando, setCargando] = useState(true);
   const [fallo, setFallo] = useState('');
   const [ocupado, setOcupado] = useState(false);
@@ -112,12 +140,26 @@ export default function Inicio() {
   const [texto, setTexto] = useState('');
   const [menu, setMenu] = useState(false);
   const [filtro, setFiltro] = useState('');
+  const [orden, setOrden] = useState<'cerca' | 'precio' | 'calificacion'>('cerca');
+  // Los favoritos se guardan en el teléfono
+  const [favoritos, setFavoritos] = useState<number[]>(() => {
+    try { return JSON.parse(localStorage.getItem('servi_favoritos') ?? '[]'); } catch { return []; }
+  });
+
+  const [soloFavoritos, setSoloFavoritos] = useState(false);
+
+  function alternarFavorito(id: number) {
+    const nuevos = favoritos.includes(id) ? favoritos.filter(x => x !== id) : [...favoritos, id];
+    setFavoritos(nuevos);
+    localStorage.setItem('servi_favoritos', JSON.stringify(nuevos));
+  }
 
   const [negocio, setNegocio] = useState<Negocio | null>(null);
   const [servicio, setServicio] = useState(0);
   const [dia, setDia] = useState(0);
   const [hora, setHora] = useState<number | null>(null);
   const [acepto, setAcepto] = useState(false);
+  const [miDireccion, setMiDireccion] = useState('');
   // Cada horario ocupado es [inicio, fin] en milisegundos
   const [ocupadas, setOcupadas] = useState<[number, number][]>([]);
 
@@ -140,7 +182,10 @@ export default function Inicio() {
   const usuario = sesion?.user.id;
   const datosCompletos = !!sesion?.user.user_metadata?.nombre && !!sesion?.user.user_metadata?.telefono;
 
-  const [tieneNegocio, setTieneNegocio] = useState(false);
+  const [miNegocioId, setMiNegocioId] = useState<number | null>(null);
+  const tieneNegocio = miNegocioId !== null;
+  const [porAtender, setPorAtender] = useState(0);
+  const [vistaCitas, setVistaCitas] = useState<'proximas' | 'historial' | 'opiniones'>('proximas');
   const [recuperando, setRecuperando] = useState(false);
   // Bienvenida solo la primera vez que se abre la app
   const [bienvenida, setBienvenida] = useState(() => !localStorage.getItem('servi_bienvenida'));
@@ -174,7 +219,7 @@ export default function Inicio() {
     if (pantalla !== 'cuenta') setRecuperando(false);
   }, [pantalla]);
 
-  const [seccion, setSeccion] = useState<'' | 'editar' | 'clave'>('');
+  const [seccion, setSeccion] = useState<'' | 'editar' | 'clave' | 'config'>('');
 
   // Al salir de Cuenta se cierran los formularios
   useEffect(() => {
@@ -184,9 +229,22 @@ export default function Inicio() {
   }, [pantalla, usuario]);
 
   useEffect(() => {
-    if (!usuario) return setTieneNegocio(false);
+    if (!usuario) {
+      setMiNegocioId(null);
+      setPorAtender(0);
+      return;
+    }
     supabase.from('negocios').select('id').eq('dueno', usuario).is('eliminado_en', null).limit(1)
-      .then(({ data, error }) => { if (!error) setTieneNegocio(data.length > 0); });
+      .then(async ({ data, error }) => {
+        if (error) return;
+        const id = data[0]?.id ?? null;
+        setMiNegocioId(id);
+        if (id === null) return setPorAtender(0);
+        // Citas que el negocio todavía tiene por atender
+        const { count } = await supabase.from('citas').select('id', { count: 'exact', head: true })
+          .eq('negocio_id', id).eq('estado', 'confirmada').gt('fin', new Date().toISOString());
+        setPorAtender(count ?? 0);
+      });
   }, [usuario, pantalla]);
 
   async function detectar() {
@@ -237,9 +295,10 @@ export default function Inicio() {
     setCargando(true);
     const { data, error } = await supabase
       .from('negocios')
-      .select('id, nombre, categoria, direccion, foto, horas, descansos, lat, lng, fotos_negocio(id, url), resenas(estrellas), servicios(id, nombre, precio, duracion_min)')
+      .select('id, nombre, tipo, categoria, direccion, foto, horas, descansos, lat, lng, fotos_negocio(id, url), resenas(estrellas), servicios(id, nombre, precio, duracion_min)')
       .eq('aprobado', true)
       .eq('pausado', false)
+      .eq('suspendido', false)
       .is('eliminado_en', null)
       .order('nombre');
     setCargando(false);
@@ -248,21 +307,41 @@ export default function Inicio() {
     setNegocios(data as unknown as Negocio[]);
   }
 
+  async function cargarReportes() {
+    if (!usuario) return setReportes([]);
+    const { data, error } = await supabase.rpc('mis_reportes');
+    if (!error) setReportes(data ?? []);
+  }
+
+  async function avisoVisto(cita: number) {
+    const { error } = await supabase.rpc('reporte_visto', { p_cita: cita });
+    if (error) return Alert.alert('No se pudo guardar', error.message);
+    cargarReportes();
+  }
+
   async function cargarCitas() {
     if (!usuario) return setCitas([]);
     const { data, error } = await supabase
       .from('citas')
-      .select('id, fecha, estado, anticipo, reembolso, negocios(nombre), servicios(nombre), resenas(estrellas, comentario, comentada_en, editada)')
+      .select('id, negocio_id, servicio_id, fecha, fin, estado, anticipo, reembolso, negocios(nombre, tipo), servicios(nombre), resenas(estrellas, comentario, comentada_en, editada)')
       .eq('cliente', usuario)
+      .eq('manual', false)
       .order('fecha');
     if (error) return Alert.alert('No se pudieron cargar tus citas', error.message);
     setCitas(data as unknown as Cita[]);
+    setCitasListas(true);
   }
 
   useEffect(() => {
     cargarUbicacion();
     supabase.auth.getSession().then(({ data }) => setSesion(data.session));
-    const { data } = supabase.auth.onAuthStateChange((_evento, nueva) => setSesion(nueva));
+    const { data } = supabase.auth.onAuthStateChange((evento, nueva) => {
+      setSesion(nueva);
+      if (evento === 'SIGNED_OUT') {
+        setCitasListas(false);
+        programarRecordatorios([]);
+      }
+    });
     return () => data.subscription.unsubscribe();
   }, []);
 
@@ -274,11 +353,23 @@ export default function Inicio() {
   useEffect(() => {
     if (!usuario) setCitas([]);
     else cargarCitas();
+    cargarReportes();
   }, [pantalla, usuario]);
 
   useEffect(() => {
     setMiNombre(sesion?.user.user_metadata?.nombre ?? '');
     setMiTelefono(sesion?.user.user_metadata?.telefono ?? '');
+  }, [usuario]);
+
+  // Recordatorios en el teléfono para las citas próximas
+  useEffect(() => {
+    if (!citasListas) return;
+    programarRecordatorios(citas.filter(esProxima).map(x => ({ id: x.id, fecha: x.fecha, negocio: x.negocios?.nombre ?? 'Tu cita en SERVI' })));
+  }, [citas, citasListas]);
+
+  // Registra el teléfono para recibir avisos
+  useEffect(() => {
+    if (usuario) registrarAvisos();
   }, [usuario]);
 
   // Botón "atrás" de Android
@@ -291,6 +382,15 @@ export default function Inicio() {
     });
     return () => sub.remove();
   }, [pantalla, menu, seccion]);
+
+  async function cerrarSesion() {
+    const salir = () => supabase.auth.signOut();
+    if (await olvidarAvisos()) return salir();
+    Alert.alert('Sin conexión con los avisos', 'Si sales ahora, este teléfono podría seguir recibiendo avisos de tu cuenta.', [
+      { text: 'Volver', style: 'cancel' },
+      { text: 'Salir de todos modos', onPress: salir },
+    ]);
+  }
 
   function cerrar(categoria: string) {
     setFiltro(categoria);
@@ -308,6 +408,15 @@ export default function Inicio() {
     setOcupadas([]);
     cargarOcupadas(n.id);
     setPantalla('perfil');
+  }
+
+  // Abre el mismo negocio con el servicio de una cita anterior ya elegido
+  function reservarDeNuevo(cita: Cita) {
+    const n = negocios.find(x => x.id === cita.negocio_id);
+    if (!n) return Alert.alert('No disponible', 'Este negocio no está recibiendo reservas.');
+    abrir(n);
+    const i = n.servicios.findIndex(x => x.id === cita.servicio_id);
+    if (i >= 0) setServicio(i);
   }
 
   const proximos = Array.from({ length: 7 }, (_, i) => {
@@ -330,16 +439,24 @@ export default function Inicio() {
   async function reservar() {
     if (!usuario || !datosCompletos) return irAEntrar('perfil');
     if (!negocio || hora === null) return;
+    if (negocio.tipo === 'domicilio' && miDireccion.trim().length < 10) {
+      return Alert.alert('Falta tu dirección', 'Escribe calle, número, colonia y referencias.');
+    }
     setOcupado(true);
-    const { error } = await supabase.rpc('reservar', {
+    const { data: citaId, error } = await supabase.rpc('reservar', {
       p_servicio: negocio.servicios[servicio].id,
       p_fecha: fechaElegida().toISOString(),
     });
     setOcupado(false);
     if (error) return Alert.alert('No se pudo reservar', error.message);
+    if (negocio.tipo === 'domicilio') {
+      const envio = await supabase.rpc('guardar_direccion', { p_cita: citaId, p_direccion: miDireccion.trim() });
+      if (envio.error) Alert.alert('Falta tu dirección', 'Agrégala en Mis citas.');
+    }
     setHora(null);
     setAcepto(false);
     cargarOcupadas(negocio.id);
+    setVistaCitas('proximas');
     setPantalla('citas');
     Alert.alert('¡Cita apartada!', `${negocio.nombre}\n${fechaCorta(fechaElegida())} a las ${hora}:00`);
   }
@@ -358,6 +475,17 @@ export default function Inicio() {
         },
       },
     ]);
+  }
+
+  // Abre el menú del teléfono para enviar el negocio por WhatsApp u otra app
+  function compartir(n: Negocio) {
+    const lineas = [
+      `${n.nombre} · ${n.categoria}`,
+      n.servicios.length ? `Desde $${Math.min(...n.servicios.map(x => x.precio))} MXN` : '',
+      n.tipo === 'domicilio' ? 'Va a tu domicilio' : n.direccion ?? '',
+      'Búscalo en la app SERVI.',
+    ];
+    Share.share({ message: lineas.filter(Boolean).join('\n') }).catch(() => Alert.alert('No se pudo compartir'));
   }
 
   function comoLlegar(n: Negocio) {
@@ -463,33 +591,114 @@ export default function Inicio() {
   // Tarjeta de un negocio, igual en el inicio y en la búsqueda
   function tarjetaNegocio(n: Negocio, alTocar: () => void) {
     const a = aspecto(n.categoria);
+    const km = punto ? distanciaKm(punto, n) : null;
+    const nota = n.resenas.length
+      ? `${(n.resenas.reduce((suma, x) => suma + x.estrellas, 0) / n.resenas.length).toFixed(1)} (${n.resenas.length})`
+      : 'Nuevo';
     return (
-      <Pressable key={n.id} style={{ gap: 6, marginBottom: 6 }} onPress={alTocar}>
-        {n.foto ? (
-          <Image source={{ uri: n.foto }} style={[s.imagen, { height: 170, borderRadius: 18 }]} />
-        ) : (
-          <View style={[s.foto, { height: 170, borderRadius: 18, backgroundColor: a.color }]}>
-            <MaterialCommunityIcons name={a.icono as any} size={64} color="#fff" />
-          </View>
-        )}
-        <View style={s.fila}>
-          <Text style={[s.nombre, { flex: 1 }]} numberOfLines={1}>{n.nombre}</Text>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: c.borde, borderRadius: 99, paddingHorizontal: 10, paddingVertical: 5 }}>
-            <Ionicons name="star" size={14} color="#f59e0b" />
-            <Text style={[s.blanco, { fontSize: 13, fontWeight: '700' }]}>
-              {n.resenas.length ? `${(n.resenas.reduce((suma, x) => suma + x.estrellas, 0) / n.resenas.length).toFixed(1)} (${n.resenas.length})` : 'Nuevo'}
-            </Text>
-          </View>
+      <Pressable key={n.id} style={({ pressed }) => [s.negocio, pressed && { transform: [{ scale: 0.98 }] }]} onPress={alTocar}>
+        <View>
+          {n.foto ? (
+            <Image source={{ uri: n.foto }} style={s.portada} />
+          ) : (
+            <View style={[s.portada, { alignItems: 'center', justifyContent: 'center', backgroundColor: a.color }]}>
+              <MaterialCommunityIcons name={a.icono as any} size={64} color="#fff" />
+            </View>
+          )}
+          <Pressable style={s.corazon} onPress={() => alternarFavorito(n.id)}
+            accessibilityLabel={favoritos.includes(n.id) ? 'Quitar de favoritos' : 'Guardar en favoritos'}>
+            <Ionicons name={favoritos.includes(n.id) ? 'heart' : 'heart-outline'} size={22} color="#dc2626" />
+          </Pressable>
         </View>
-        <Text style={s.gris}>
-          {n.categoria}
-          {n.servicios.length > 0 && ` · Desde $${Math.min(...n.servicios.map(x => x.precio))} MXN`}
-        </Text>
+        <View style={{ padding: 14, gap: 6 }}>
+          <View style={s.fila}>
+            <Text style={[s.nombre, { flex: 1 }]} numberOfLines={1}>{n.nombre}</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+              <Ionicons name="star" size={16} color="#f59e0b" />
+              <Text style={[s.blanco, { fontWeight: '700' }]}>{nota}</Text>
+            </View>
+          </View>
+          <Text style={s.gris}>
+            {n.categoria}{n.tipo === 'domicilio' ? ' · A domicilio' : n.tipo === 'casa' ? ' · Independiente' : ''}
+            {km !== null && ` · A ${distanciaTexto(km)}`}
+          </Text>
+          {n.servicios.length > 0 && (
+            <Text style={s.verde}>Desde ${Math.min(...n.servicios.map(x => x.precio))} MXN</Text>
+          )}
+        </View>
       </Pressable>
     );
   }
 
-  const lista = negocios.filter(n => !filtro || n.categoria === filtro);
+  const proximas = citas.filter(esProxima);
+  // Canceladas y atendidas, la más reciente primero
+  const historial = citas.filter(x => !esProxima(x)).reverse();
+  const atendidas = citas.filter(yaPaso).reverse();
+  const porCalificar = atendidas.filter(x => !x.resenas);
+  const calificadas = atendidas.filter(x => x.resenas);
+
+  // Respuestas de SERVI que el cliente todavía no ha leído
+  const avisos = reportes.filter(x => x.respuesta && !x.visto);
+
+  function tarjetaCita(cita: Cita) {
+    const fecha = new Date(cita.fecha);
+    const proxima = esProxima(cita);
+    const enCurso = proxima && faltanHoras(fecha) <= 0;
+    return (
+      <View key={cita.id} style={[s.tarjeta, s.info]}>
+        <Text style={s.nombre}>{cita.negocios?.nombre ?? 'Negocio no disponible'}</Text>
+        <Text style={s.gris}>{cita.servicios?.nombre} · {fechaCorta(fecha)}, {horaTexto(fecha)}</Text>
+        <Text style={s.verde}>
+          {cita.estado !== 'confirmada' ? `Cancelada. Reembolso: $${Number(cita.reembolso)}`
+            : enCurso ? 'En curso'
+            : proxima ? 'Confirmada (pago simulado)' : 'Terminada'}
+        </Text>
+        {proxima && faltanHoras(fecha) >= 24 && !!cita.negocios && !!cita.fin && (
+          <Reprogramar s={s} c={c} cita={cita.id} negocio={cita.negocio_id} fecha={cita.fecha} fin={cita.fin} onListo={cargarCitas} />
+        )}
+        {proxima && !enCurso && (
+          <Pressable style={s.cancelar} onPress={() => cancelar(cita)}>
+            <Text style={s.textoCancelar}>Cancelar cita</Text>
+          </Pressable>
+        )}
+        {proxima && !!cita.negocios && cita.negocios.tipo !== 'local' && <DireccionCita s={s} cita={cita.id} tipo={cita.negocios.tipo} esCliente />}
+        {!proxima && (
+          <Pressable style={s.boton} onPress={() => reservarDeNuevo(cita)}>
+            <Text style={s.textoBoton}>Reservar de nuevo</Text>
+          </Pressable>
+        )}
+        <Reportar s={s} cita={cita.id} reporte={reportes.find(x => x.cita_id === cita.id)} onEnviado={cargarReportes} />
+      </View>
+    );
+  }
+
+  function tarjetaOpinion(cita: Cita) {
+    return (
+      <View key={cita.id} style={[s.tarjeta, s.info]}>
+        <Text style={s.nombre}>{cita.negocios?.nombre ?? 'Negocio no disponible'}</Text>
+        <Text style={s.gris}>{cita.servicios?.nombre} · {fechaCorta(new Date(cita.fecha))}</Text>
+        <Calificar s={s} cita={cita.id} fecha={cita.fecha} actual={cita.resenas} onListo={() => { cargarCitas(); cargarNegocios(); }} />
+      </View>
+    );
+  }
+
+  // Los más cercanos primero; los que no tienen ubicación quedan al final, por nombre
+  const porCercania = (a: Negocio, b: Negocio) => {
+    if (!punto) return 0;
+    const da = distanciaKm(punto, a) ?? Number.MAX_VALUE;
+    const db = distanciaKm(punto, b) ?? Number.MAX_VALUE;
+    return da - db;
+  };
+  const precioMin = (n: Negocio) => n.servicios.length ? Math.min(...n.servicios.map(x => x.precio)) : Number.MAX_VALUE;
+  const media = (n: Negocio) => n.resenas.length ? n.resenas.reduce((t, x) => t + x.estrellas, 0) / n.resenas.length : 0;
+  const lista = negocios
+    .filter(n => !filtro || n.categoria === filtro)
+    .filter(n => !soloFavoritos || favoritos.includes(n.id))
+    .sort(orden === 'precio' ? (a, b) => precioMin(a) - precioMin(b)
+      : orden === 'calificacion' ? (a, b) => media(b) - media(a)
+      : porCercania)
+    // Los favoritos salen primero
+    .sort((a, b) => Number(favoritos.includes(b.id)) - Number(favoritos.includes(a.id)));
   // Duración del servicio elegido y horas de inicio donde cabe completo
   const minutos = negocio?.servicios[servicio]?.duracion_min ?? 60;
   const cabe = (h: number) =>
@@ -581,7 +790,7 @@ export default function Inicio() {
                   if (!encontrados.length) {
                     return hayCategoria ? null : <Text style={s.gris}>No encontramos resultados para "{texto.trim()}".</Text>;
                   }
-                  return encontrados.map(n => tarjetaNegocio(n, () => { cerrar(''); abrir(n); }));
+                  return encontrados.sort(porCercania).map(n => tarjetaNegocio(n, () => { cerrar(''); abrir(n); }));
                 })()}
                 {grupos.map(g => {
                   const items = g.items.split('|').map(separar)
@@ -621,9 +830,21 @@ export default function Inicio() {
                     })}
                   </ScrollView>
                 )}
-                <Text style={[s.subtitulo, { marginTop: 4 }]}>{filtro || 'Negocios disponibles'}</Text>
+                <Text style={[s.subtitulo, { marginTop: 4 }]}>{soloFavoritos ? 'Mis favoritos' : filtro || (punto && orden === 'cerca' ? 'Cerca de ti' : 'Negocios disponibles')}</Text>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+                  <Pressable style={[s.chip, { padding: 8, flexDirection: 'row', alignItems: 'center', gap: 6 }, soloFavoritos && s.elegida]}
+                    onPress={() => { setSoloFavoritos(!soloFavoritos); setFiltro(''); }}>
+                    <Ionicons name={soloFavoritos ? 'heart' : 'heart-outline'} size={16} color={c.rojo} />
+                    <Text style={s.blanco}>Favoritos</Text>
+                  </Pressable>
+                  {([['cerca', 'Cercanos'], ['precio', 'Más baratos'], ['calificacion', 'Mejor calificados']] as const).map(([id, titulo]) => (
+                    <Pressable key={id} style={[s.chip, { padding: 8 }, orden === id && s.elegida]} onPress={() => setOrden(id)}>
+                      <Text style={s.blanco}>{titulo}</Text>
+                    </Pressable>
+                  ))}
+                </ScrollView>
                 {!!fallo && <Text style={s.textoCancelar}>No se pudo conectar: {fallo}</Text>}
-                {!fallo && !cargando && !lista.length && <Text style={s.gris}>Aún no hay negocios aquí.</Text>}
+                {!fallo && !cargando && !lista.length && <Text style={s.gris}>{soloFavoritos ? 'No hay favoritos para mostrar.' : 'Aún no hay negocios aquí.'}</Text>}
                 {lista.map(n => tarjetaNegocio(n, () => abrir(n)))}
               </>
             )}
@@ -644,6 +865,14 @@ export default function Inicio() {
               <Text style={s.titulo}>{negocio.nombre}</Text>
               <Text style={s.gris}>{negocio.categoria}</Text>
             </View>
+            <Pressable style={[s.chip, { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 8 }]} onPress={() => alternarFavorito(negocio.id)}>
+              <Ionicons name={favoritos.includes(negocio.id) ? 'heart' : 'heart-outline'} size={20} color={c.rojo} />
+              <Text style={s.verde}>{favoritos.includes(negocio.id) ? 'En tus favoritos' : 'Guardar en favoritos'}</Text>
+            </Pressable>
+            <Pressable style={[s.chip, { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 8 }]} onPress={() => compartir(negocio)}>
+              <Ionicons name="share-social-outline" size={20} color={c.verde} />
+              <Text style={s.verde}>Compartir negocio</Text>
+            </Pressable>
 
             <View style={s.tarjeta}>
               <Pressable onPress={() => setVerOpiniones(true)} style={{ flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14 }}>
@@ -672,6 +901,13 @@ export default function Inicio() {
             <View style={{ height: 1, backgroundColor: c.borde, marginTop: 8 }} />
             <Text style={s.subtitulo}>Ubicación</Text>
             {!!negocio.direccion && <Text style={s.gris}>{negocio.direccion}</Text>}
+            {negocio.tipo === 'casa' && <Text style={s.gris}>Zona aproximada. Verás la dirección exacta en Mis citas al reservar.</Text>}
+            {negocio.tipo === 'domicilio' && (
+              <>
+                <Text style={s.gris}>Va a tu domicilio.</Text>
+                <TextInput style={s.buscador} placeholder="Tu dirección y referencias" placeholderTextColor="#64748b" value={miDireccion} onChangeText={setMiDireccion} multiline />
+              </>
+            )}
             {negocio.lat !== null && negocio.lng !== null && (
               <View style={s.mapa}>
                 <MapView
@@ -686,11 +922,15 @@ export default function Inicio() {
                 </MapView>
               </View>
             )}
-            <Pressable style={s.chip} onPress={() => comoLlegar(negocio)}>
-              <Text style={[s.verde, { textAlign: 'center' }]}>Cómo llegar</Text>
-            </Pressable>
+            {negocio.tipo === 'local' && (
+              <Pressable style={s.chip} onPress={() => comoLlegar(negocio)}>
+                <Text style={[s.verde, { textAlign: 'center' }]}>Cómo llegar</Text>
+              </Pressable>
+            )}
 
-            {!negocio.servicios.length ? (
+            {negocio.id === miNegocioId ? (
+              <Text style={s.gris}>Este es tu negocio. No puedes reservar contigo mismo.</Text>
+            ) : !negocio.servicios.length ? (
               <Text style={s.gris}>Este negocio todavía no publica sus servicios.</Text>
             ) : (
               <>
@@ -765,33 +1005,57 @@ export default function Inicio() {
         {pantalla === 'citas' && (
           <>
             <Text style={s.titulo}>Mis citas</Text>
-            {!usuario && (
+            {!usuario ? (
               <Pressable style={s.boton} onPress={() => irAEntrar('inicio')}>
                 <Text style={s.textoBoton}>Inicia sesión para ver tus citas</Text>
               </Pressable>
-            )}
-            {!!usuario && !citas.length && <Text style={s.gris}>Todavía no tienes citas.</Text>}
-            {citas.map(cita => {
-              const fecha = new Date(cita.fecha);
-              const activa = cita.estado === 'confirmada';
-              return (
-                <View key={cita.id} style={[s.tarjeta, s.info]}>
-                  <Text style={s.nombre}>{cita.negocios?.nombre}</Text>
-                  <Text style={s.gris}>{cita.servicios?.nombre} · {fechaCorta(fecha)}, {fecha.getHours()}:00</Text>
-                  <Text style={s.verde}>
-                    {activa ? 'Confirmada (pago simulado)' : `Cancelada. Reembolso: $${Number(cita.reembolso)}`}
-                  </Text>
-                  {activa && faltanHoras(fecha) <= 0 && (
-                    <Calificar s={s} cita={cita.id} fecha={cita.fecha} actual={cita.resenas} onListo={() => { cargarCitas(); cargarNegocios(); }} />
-                  )}
-                  {activa && faltanHoras(fecha) > 0 && (
-                    <Pressable style={s.cancelar} onPress={() => cancelar(cita)}>
-                      <Text style={s.textoCancelar}>Cancelar cita</Text>
+            ) : (
+              <>
+                {avisos.map(aviso => (
+                  <View key={aviso.cita_id} style={s.aviso}>
+                    <Text style={s.avisoTitulo}>
+                      SERVI revisó tu reporte de {citas.find(x => x.id === aviso.cita_id)?.negocios?.nombre ?? 'un negocio'}
+                    </Text>
+                    <Text style={s.avisoTexto}>{aviso.respuesta}</Text>
+                    <Pressable onPress={() => avisoVisto(aviso.cita_id)} style={{ alignSelf: 'flex-end', padding: 6 }}>
+                      <Text style={s.avisoTitulo}>Entendido</Text>
                     </Pressable>
-                  )}
+                  </View>
+                ))}
+                <View style={{ flexDirection: 'row' }}>
+                  {([['proximas', 'Próximas'], ['historial', 'Historial'], ['opiniones', 'Opiniones']] as const).map(([id, titulo]) => (
+                    <Pressable key={id} onPress={() => setVistaCitas(id)}
+                      style={{ flex: 1, alignItems: 'center', paddingVertical: 12, borderBottomWidth: 2, borderColor: vistaCitas === id ? c.texto : c.borde }}>
+                      <Text style={vistaCitas === id ? s.blanco : s.gris}>
+                        {titulo}{id === 'opiniones' && porCalificar.length > 0 ? ` (${porCalificar.length})` : ''}
+                      </Text>
+                    </Pressable>
+                  ))}
                 </View>
-              );
-            })}
+
+                {vistaCitas === 'proximas' && (
+                  <>
+                    {!proximas.length && <Text style={s.gris}>No tienes citas próximas.</Text>}
+                    {proximas.map(tarjetaCita)}
+                  </>
+                )}
+                {vistaCitas === 'historial' && (
+                  <>
+                    {!historial.length && <Text style={s.gris}>Todavía no hay citas pasadas.</Text>}
+                    {historial.map(tarjetaCita)}
+                  </>
+                )}
+                {vistaCitas === 'opiniones' && (
+                  <>
+                    {!atendidas.length && <Text style={s.gris}>Podrás calificar cuando termine tu primera cita.</Text>}
+                    {porCalificar.length > 0 && <Text style={s.subtitulo}>Por calificar</Text>}
+                    {porCalificar.map(tarjetaOpinion)}
+                    {calificadas.length > 0 && <Text style={s.subtitulo}>Publicadas</Text>}
+                    {calificadas.map(tarjetaOpinion)}
+                  </>
+                )}
+              </>
+            )}
           </>
         )}
 
@@ -808,7 +1072,7 @@ export default function Inicio() {
 
         {pantalla === 'cuenta' && (
           <>
-            {!!sesion && !recuperando && <Text style={s.titulo}>{seccion === 'clave' ? 'Cambiar contraseña' : seccion === 'editar' || !datosCompletos ? 'Editar perfil' : 'Mi perfil'}</Text>}
+            {!!sesion && !recuperando && <Text style={s.titulo}>{seccion === 'config' ? 'Configuración' : seccion === 'clave' ? 'Cambiar contraseña' : seccion === 'editar' || !datosCompletos ? 'Editar perfil' : 'Mi perfil'}</Text>}
             {recuperando ? (
               <Recuperar s={s} c={c} correoInicial={correo} onSalir={() => setRecuperando(false)} />
             ) : sesion ? (
@@ -825,7 +1089,16 @@ export default function Inicio() {
                   </Pressable>
                 )}
 
-                {seccion === 'clave' ? (
+                {seccion === 'config' ? (
+                  <View style={[s.tarjeta, { paddingHorizontal: 16 }]}>
+                    <Pressable style={{ flexDirection: 'row', alignItems: 'center', gap: 14, paddingVertical: 16, borderBottomWidth: 1, borderColor: c.borde }} onPress={cerrarSesion}>
+                      <Ionicons name="log-out-outline" size={24} color={c.texto} />
+                      <Text style={[s.blanco, { flex: 1, fontSize: 16 }]}>Cerrar sesión</Text>
+                      <Ionicons name="chevron-forward" size={20} color={c.suave} />
+                    </Pressable>
+                    <EliminarCuenta s={s} c={c} />
+                  </View>
+                ) : seccion === 'clave' ? (
                   <>
                     <TextInput style={s.buscador} placeholder="Contraseña actual" placeholderTextColor="#64748b"
                       value={claveActual} onChangeText={setClaveActual} autoCapitalize="none" secureTextEntry />
@@ -863,8 +1136,8 @@ export default function Inicio() {
                         </View>
                       </Pressable>
                       {[
-                        ['Próximas', citas.filter(x => x.estado === 'confirmada' && new Date(x.fecha) > new Date()).length],
-                        ['Pasadas', citas.filter(x => x.estado === 'confirmada' && new Date(x.fecha) <= new Date()).length],
+                        ['Próximas', proximas.length],
+                        ['Pasadas', atendidas.length],
                         ['Canceladas', citas.filter(x => x.estado === 'cancelada').length],
                       ].map(([etiqueta, total]) => (
                         <Pressable key={etiqueta} style={{ flex: 1, alignItems: 'center' }} onPress={() => setPantalla('citas')}>
@@ -907,8 +1180,10 @@ export default function Inicio() {
                 )}
 
                 {!seccion && (
-                  <Pressable style={s.cancelar} onPress={() => supabase.auth.signOut()}>
-                    <Text style={s.textoCancelar}>Cerrar sesión</Text>
+                  <Pressable style={{ flexDirection: 'row', alignItems: 'center', gap: 14, paddingVertical: 14, borderTopWidth: 1, borderColor: c.borde }} onPress={() => setSeccion('config')}>
+                    <Ionicons name="settings-outline" size={24} color={c.texto} />
+                    <Text style={[s.blanco, { flex: 1, fontSize: 16 }]}>Configuración</Text>
+                    <Ionicons name="chevron-forward" size={20} color={c.suave} />
                   </Pressable>
                 )}
               </>
@@ -968,7 +1243,7 @@ export default function Inicio() {
         {([['inicio', 'Buscar', 'home'], ['citas', 'Mis citas', 'calendar'], ['negocio', 'Mi negocio', 'storefront'], ['cuenta', 'Cuenta', 'person-circle']] as const).filter(([id]) => id !== 'negocio' || tieneNegocio).map(([id, nombre, icono]) => {
           const activo = pantalla === id || (id === 'inicio' && pantalla === 'perfil');
           const avatar = id === 'cuenta' ? sesion?.user.user_metadata?.avatar : null;
-          const pendientes = id === 'citas' ? citas.filter(x => x.estado === 'confirmada' && new Date(x.fecha) > new Date()).length : 0;
+          const pendientes = id === 'citas' ? proximas.length + avisos.length : id === 'negocio' ? porAtender : 0;
           return (
             <Pressable key={id} accessibilityLabel={nombre} accessibilityState={{ selected: activo }}
               style={{ flex: 1, alignItems: 'center', paddingVertical: 8 }} onPress={() => { setVolverA('inicio'); setPantalla(id); }}>
@@ -1018,6 +1293,10 @@ const crearEstilos = (c: typeof temas.claro) => StyleSheet.create({
   renglon: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 18, borderBottomWidth: 1, borderColor: c.borde },
   mapa: { height: 220, borderRadius: 24, overflow: 'hidden' },
   nombre: { color: c.texto, fontSize: 19, fontWeight: '700' },
+  negocio: { backgroundColor: c.tarjeta, borderRadius: 22, borderWidth: 1, borderColor: c.borde, marginBottom: 6,
+    elevation: 6, shadowColor: '#0f172a', shadowOpacity: 0.15, shadowRadius: 12, shadowOffset: { width: 0, height: 6 } },
+  portada: { width: '100%', height: 170, borderTopLeftRadius: 21, borderTopRightRadius: 21 },
+  corazon: { position: 'absolute', top: 10, right: 10, width: 40, height: 40, borderRadius: 20, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center' },
   boton: { backgroundColor: '#2563eb', borderRadius: 14, padding: 16, alignItems: 'center' },
   textoBoton: { color: '#ffffff', fontWeight: '700', fontSize: 16 },
   opcion: { flexDirection: 'row', justifyContent: 'space-between', backgroundColor: c.tarjeta, borderRadius: 14, padding: 16, borderWidth: 2, borderColor: c.borde },
