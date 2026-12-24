@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, Text, View } from 'react-native';
 import { supabase } from './supabase';
 
-type Fila = { fecha: string; fin: string; servicios: { precio: number } | null };
+type Fila = { fecha: string; fin: string; precio: number | null };
 type Periodo = 'semana' | 'pasada' | 'mes' | 'anio';
 
 const dinero = (n: number) => `$${n.toLocaleString('es-MX')}`;
@@ -14,7 +14,7 @@ const OPCIONES: [Periodo, string][] = [['semana', 'Semana'], ['pasada', 'Anterio
 const TITULOS: Record<Periodo, string> = { semana: 'Esta semana', pasada: 'Semana pasada', mes: 'Este mes', anio: 'Este año' };
 const AZUL = '#0a84ff';
 
-const precio = (f: Fila) => Number(f.servicios?.precio ?? 0);
+const precio = (f: Fila) => Number(f.precio ?? 0);
 const sumar = (lista: Fila[]) => lista.reduce((t, f) => t + precio(f), 0);
 const terminada = (f: Fila) => new Date(f.fin).getTime() <= Date.now();
 
@@ -30,7 +30,7 @@ export default function Ganancias({ s, negocio }: { s: any; negocio: number }) {
     async function cargar() {
       const todas: Fila[] = [];
       for (let desde = 0; ; desde += 1000) {
-        const { data, error } = await supabase.from('citas').select('fecha, fin, servicios(precio)')
+        const { data, error } = await supabase.from('citas').select('fecha, fin, precio')
           .eq('negocio_id', negocio).eq('estado', 'confirmada').order('id').range(desde, desde + 999);
         if (error) return setFallo(error.message);
         todas.push(...(data as unknown as Fila[]));
@@ -176,7 +176,7 @@ export default function Ganancias({ s, negocio }: { s: any; negocio: number }) {
         </View>
       )}
 
-      <Text style={s.gris}>Se calcula con el precio actual de cada servicio. No descuenta comisiones.</Text>
+      <Text style={s.gris}>Se calcula con el precio de cada cita al reservar. No descuenta comisiones.</Text>
     </View>
   );
 }

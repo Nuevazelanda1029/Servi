@@ -8,6 +8,7 @@ import { supabase } from './supabase';
 import SelectorUbicacion, { Punto } from './SelectorUbicacion';
 import DireccionCita from './DireccionCita';
 import Ganancias from './Ganancias';
+import DiasBloqueados from './DiasBloqueados';
 
 const TIPOS = [
   ['local', 'Tengo un local', 'Tus clientes ven tu dirección y van contigo.', 'Dirección en Tapachula'],
@@ -928,6 +929,8 @@ export default function MiNegocio({ usuario, categorias, s, c, onEntrar, onElimi
           </Pressable>
         ))}
       </View>
+
+      <DiasBloqueados s={s} negocio={negocio.id} />
 
       <View style={{ height: 1, backgroundColor: c.borde, marginTop: 16 }} />
       <Pressable style={s.cancelar} onPress={eliminarNegocio}>

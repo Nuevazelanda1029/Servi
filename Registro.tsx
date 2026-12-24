@@ -1,6 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useEffect, useState } from 'react';
 import { Alert, BackHandler, Pressable, Text, TextInput, View } from 'react-native';
+import Legal from './Legal';
 import { supabase } from './supabase';
 
 type Props = { s: any; c: any; onCancelar: () => void };
@@ -29,6 +30,7 @@ export default function Registro({ s, c, onCancelar }: Props) {
   const [clave, setClave] = useState('');
   const [repetida, setRepetida] = useState('');
   const [codigo, setCodigo] = useState('');
+  const [acepta, setAcepta] = useState(false);
 
   function atras() {
     if (paso === 0 || paso === 6) onCancelar();
@@ -55,6 +57,7 @@ export default function Registro({ s, c, onCancelar }: Props) {
     if (paso === 4 && !/^\S+@\S+\.\S+$/.test(correo.trim())) return 'Ese correo no parece válido.';
     if (paso === 5 && clave.length < 8) return 'La contraseña necesita al menos 8 caracteres.';
     if (paso === 5 && clave !== repetida) return 'Las contraseñas no coinciden.';
+    if (paso === 5 && !acepta) return 'Acepta el aviso de privacidad y los términos.';
     if (paso === 6 && codigo.length < 6) return 'Escribe el código completo.';
     return '';
   }
@@ -135,6 +138,12 @@ export default function Registro({ s, c, onCancelar }: Props) {
           {campo({ placeholder: 'Contraseña', value: clave, onChangeText: setClave, secureTextEntry: true, autoCapitalize: 'none' })}
           {campo({ placeholder: 'Repite la contraseña', value: repetida, onChangeText: setRepetida, secureTextEntry: true, autoCapitalize: 'none' })}
           <Text style={s.gris}>Al crear tu cuenta, SERVI guarda estos datos para manejarla. Los negocios donde reserves verán tu nombre, teléfono y foto.</Text>
+          <Legal s={s} c={c} />
+          <Pressable onPress={() => setAcepta(!acepta)} accessibilityRole="checkbox" accessibilityState={{ checked: acepta }}
+            style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <Ionicons name={acepta ? 'checkbox' : 'square-outline'} size={24} color={c.verde} />
+            <Text style={[s.blanco, { flex: 1 }]}>Acepto el aviso de privacidad y los términos de uso</Text>
+          </Pressable>
         </>
       )}
       {paso === 6 && (

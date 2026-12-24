@@ -8,7 +8,7 @@ Notifications.setNotificationHandler({
   }),
 });
 
-type Aviso = { id: number; fecha: string; negocio: string };
+type Aviso = { id: number; fecha: string; negocio: string; fin?: string | null; calificar?: boolean };
 
 // Una tarea a la vez, para que no se crucen
 let turno: Promise<void> = Promise.resolve();
@@ -38,6 +38,15 @@ export function programarRecordatorios(citas: Aviso[]) {
           identifier: `cita-${cita.id}-${horas}`,
           content: { title: titulo, body: `${cita.negocio}, a las ${hora}` },
           trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: cuando, channelId: 'citas' },
+        });
+      }
+      // Una hora después de terminar se invita a calificar
+      const despues = cita.calificar && cita.fin ? new Date(new Date(cita.fin).getTime() + 3600000) : null;
+      if (despues && despues.getTime() > Date.now()) {
+        await Notifications.scheduleNotificationAsync({
+          identifier: `cita-${cita.id}-calificar`,
+          content: { title: '¿Cómo te fue?', body: `Califica tu cita en ${cita.negocio}` },
+          trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: despues, channelId: 'citas' },
         });
       }
     }

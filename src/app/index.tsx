@@ -21,6 +21,9 @@ import DireccionCita from '../../DireccionCita';
 import { programarRecordatorios } from '../../Recordatorios';
 import { olvidarAvisos, registrarAvisos } from '../../Avisos';
 import EliminarCuenta from '../../EliminarCuenta';
+import Legal from '../../Legal';
+import * as Notifications from 'expo-notifications';
+import Constants from 'expo-constants';
 import SelectorUbicacion, { Punto } from '../../SelectorUbicacion';
 
 const grupos = [
@@ -107,7 +110,7 @@ type Cita = {
   negocio_id: number;
   servicio_id: number;
   reembolso: number | null;
-  negocios: { nombre: string; tipo: string } | null;
+  negocios: { nombre: string; tipo: string; telefono?: string | null } | null;
   resenas: { estrellas: number; comentario: string | null; comentada_en: string | null; editada: boolean } | null;
   servicios: { nombre: string } | null;
 };
@@ -180,6 +183,12 @@ export default function Inicio() {
   const [claveNueva, setClaveNueva] = useState('');
 
   const usuario = sesion?.user.id;
+
+  // Al tocar un recordatorio se abre "Mis citas"
+  const aviso = Notifications.useLastNotificationResponse();
+  useEffect(() => {
+    if (aviso?.notification.request.identifier.startsWith('cita-')) setPantalla('citas');
+  }, [aviso]);
   const datosCompletos = !!sesion?.user.user_metadata?.nombre && !!sesion?.user.user_metadata?.telefono;
 
   const [miNegocioId, setMiNegocioId] = useState<number | null>(null);
@@ -323,7 +332,7 @@ export default function Inicio() {
     if (!usuario) return setCitas([]);
     const { data, error } = await supabase
       .from('citas')
-      .select('id, negocio_id, servicio_id, fecha, fin, estado, anticipo, reembolso, negocios(nombre, tipo), servicios(nombre), resenas(estrellas, comentario, comentada_en, editada)')
+      .select('id, negocio_id, servicio_id, fecha, fin, estado, anticipo, reembolso, negocios(nombre, tipo, telefono), servicios(nombre), resenas(estrellas, comentario, comentada_en, editada)')
       .eq('cliente', usuario)
       .eq('manual', false)
       .order('fecha');
@@ -364,7 +373,9 @@ export default function Inicio() {
   // Recordatorios en el teléfono para las citas próximas
   useEffect(() => {
     if (!citasListas) return;
-    programarRecordatorios(citas.filter(esProxima).map(x => ({ id: x.id, fecha: x.fecha, negocio: x.negocios?.nombre ?? 'Tu cita en SERVI' })));
+    // Las ya terminadas sin calificar se incluyen para no cancelar su aviso
+    programarRecordatorios(citas.filter(x => esProxima(x) || (yaPaso(x) && !x.resenas))
+      .map(x => ({ id: x.id, fecha: x.fecha, fin: x.fin, calificar: !x.resenas, negocio: x.negocios?.nombre ?? 'Tu cita en SERVI' })));
   }, [citas, citasListas]);
 
   // Registra el teléfono para recibir avisos
@@ -653,6 +664,18 @@ export default function Inicio() {
             : enCurso ? 'En curso'
             : proxima ? 'Confirmada (pago simulado)' : 'Terminada'}
         </Text>
+        {proxima && !!cita.negocios?.telefono && (
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            {([['logo-whatsapp', 'WhatsApp', `https://wa.me/52${cita.negocios.telefono.replace(/\D/g, '').slice(-10)}?text=${encodeURIComponent(`Hola, tengo una cita el ${fechaCorta(fecha)} a las ${horaTexto(fecha)}.`)}`],
+              ['call-outline', 'Llamar', `tel:${cita.negocios.telefono.replace(/\D/g, '')}`]] as const).map(([icono, titulo, enlace]) => (
+              <Pressable key={titulo} style={[s.chip, { flex: 1, flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 8 }]}
+                onPress={() => Linking.openURL(enlace).catch(() => Alert.alert('No se pudo abrir', `Teléfono del negocio: ${cita.negocios?.telefono}`))}>
+                <Ionicons name={icono} size={20} color={c.verde} />
+                <Text style={s.verde}>{titulo}</Text>
+              </Pressable>
+            ))}
+          </View>
+        )}
         {proxima && faltanHoras(fecha) >= 24 && !!cita.negocios && !!cita.fin && (
           <Reprogramar s={s} c={c} cita={cita.id} negocio={cita.negocio_id} fecha={cita.fecha} fin={cita.fin} onListo={cargarCitas} />
         )}
@@ -1091,6 +1114,24 @@ export default function Inicio() {
 
                 {seccion === 'config' ? (
                   <View style={[s.tarjeta, { paddingHorizontal: 16 }]}>
+                    <Pressable style={{ flexDirection: 'row', alignItems: 'center', gap: 14, paddingVertical: 16, borderBottomWidth: 1, borderColor: c.borde }}
+                      onPress={() => Linking.openURL(`https://wa.me/529622113136?text=${encodeURIComponent(`Hola, necesito ayuda con SERVI.\nMi correo: ${sesion.user.email}\nMi problema: `)}`)
+                        .catch(() => Alert.alert('No se pudo abrir WhatsApp', 'Escríbenos al 962 211 3136.'))}>
+                      <Ionicons name="logo-whatsapp" size={24} color={c.texto} />
+                      <Text style={[s.blanco, { flex: 1, fontSize: 16 }]}>Ayuda y soporte</Text>
+                      <Ionicons name="chevron-forward" size={20} color={c.suave} />
+                    </Pressable>
+                    <Legal s={s} c={c} />
+                    <Pressable style={{ flexDirection: 'row', alignItems: 'center', gap: 14, paddingVertical: 16, borderBottomWidth: 1, borderColor: c.borde }} onPress={() => Linking.openSettings()}>
+                      <Ionicons name="notifications-outline" size={24} color={c.texto} />
+                      <Text style={[s.blanco, { flex: 1, fontSize: 16 }]}>Notificaciones</Text>
+                      <Ionicons name="chevron-forward" size={20} color={c.suave} />
+                    </Pressable>
+                    <Pressable style={{ flexDirection: 'row', alignItems: 'center', gap: 14, paddingVertical: 16, borderBottomWidth: 1, borderColor: c.borde }} onPress={() => Alert.alert('SERVI', `Reserva servicios en tu ciudad.\n\nVersión ${Constants.expoConfig?.version ?? ''}`)}>
+                      <Ionicons name="information-circle-outline" size={24} color={c.texto} />
+                      <Text style={[s.blanco, { flex: 1, fontSize: 16 }]}>Acerca de SERVI</Text>
+                      <Ionicons name="chevron-forward" size={20} color={c.suave} />
+                    </Pressable>
                     <Pressable style={{ flexDirection: 'row', alignItems: 'center', gap: 14, paddingVertical: 16, borderBottomWidth: 1, borderColor: c.borde }} onPress={cerrarSesion}>
                       <Ionicons name="log-out-outline" size={24} color={c.texto} />
                       <Text style={[s.blanco, { flex: 1, fontSize: 16 }]}>Cerrar sesión</Text>
